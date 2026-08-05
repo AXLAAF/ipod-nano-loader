@@ -36,7 +36,7 @@ static void print_usage(void) {
             "Uso: sync_ipod --mount PATH [--source DIR] [opciones]\n"
             "  --mount PATH           Punto de montaje del iPod\n"
             "  --source DIR           Carpeta con archivos .m4a/.mp3\n"
-            "  --manifest FILE        TSV: path\\ttitle\\tartist\\talbum\\tgenre\\tms\\ttrack_nr\n"
+            "  --manifest FILE        TSV: path\\ttitle\\tartist\\talbum\\tgenre\\tms\\ttrack_nr\\tartwork\n"
             "  --playlist-name NAME   Playlist personalizada (default: Playlist)\n"
             "  --device-name NAME     Nombre MPL / dispositivo (default: IPOD)\n"
             "  --model STR            ModelNumStr (default: MC525)\n"
@@ -209,7 +209,8 @@ static gboolean add_one_track(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
                               Itdb_Playlist *playlist, const char *path,
                               const char *title, const char *artist,
                               const char *album, const char *genre,
-                              gint tracklen_ms, gint track_nr) {
+                              gint tracklen_ms, gint track_nr,
+                              const char *artwork) {
     Itdb_Track *track = itdb_track_new();
     itdb_track_add(db, track, -1);
 
@@ -240,6 +241,12 @@ static gboolean add_one_track(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
         track->track_nr = track_nr;
     }
     track->mediatype = ITDB_MEDIATYPE_AUDIO;
+
+    if (artwork && *artwork && g_file_test(artwork, G_FILE_TEST_IS_REGULAR)) {
+        if (!itdb_track_set_thumbnails(track, artwork)) {
+            fprintf(stderr, "WARN sin portada para %s\n", path);
+        }
+    }
 
     g_free(g_title);
     g_free(g_artist);
@@ -282,7 +289,7 @@ static int copy_from_manifest(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
         if (!**l) {
             continue;
         }
-        gchar **f = g_strsplit(*l, "\t", 7);
+        gchar **f = g_strsplit(*l, "\t", 8);
         guint n = g_strv_length(f);
         if (n >= 1 && f[0][0]) {
             const char *title = n > 1 ? f[1] : NULL;
@@ -291,8 +298,9 @@ static int copy_from_manifest(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
             const char *genre = n > 4 ? f[4] : NULL;
             gint ms = n > 5 ? atoi(f[5]) : 0;
             gint nr = n > 6 ? atoi(f[6]) : 0;
+            const char *artwork = n > 7 ? f[7] : NULL;
             if (add_one_track(db, mpl, playlist, f[0], title, artist, album,
-                              genre, ms, nr)) {
+                              genre, ms, nr, artwork)) {
                 ok++;
             } else {
                 fail++;
@@ -323,7 +331,8 @@ static int copy_tracks(Itdb_iTunesDB *db, Itdb_Playlist *mpl, Itdb_Playlist *pla
             continue;
         }
         gchar *full_path = g_build_filename(source_dir, filename, NULL);
-        if (add_one_track(db, mpl, playlist, full_path, NULL, NULL, NULL, NULL, 0, 0)) {
+        if (add_one_track(db, mpl, playlist, full_path, NULL, NULL, NULL, NULL,
+                          0, 0, NULL)) {
             ok++;
         } else {
             fail++;

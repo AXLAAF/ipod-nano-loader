@@ -43,46 +43,54 @@ def _has_artwork(path: Path) -> bool:
     return "covr" in text.lower() or "cover art" in text.lower() or "artwork" in text.lower()
 
 
-def search_itunes_artwork(term: str, timeout: float = 12.0) -> dict | None:
-    def _query(q: str) -> list[dict]:
-        url = (
-            f"https://itunes.apple.com/search?term={quote_plus(q)}"
-            f"&media=music&entity=song&limit=8"
-        )
+def _itunes_query(term: str, timeout: float = 12.0) -> list[dict]:
+    url = (
+        f"https://itunes.apple.com/search?term={quote_plus(term)}"
+        f"&media=music&entity=song&limit=10"
+    )
+    try:
         resp = requests.get(url, timeout=timeout)
         resp.raise_for_status()
         return list(resp.json().get("results") or [])
-
-    def _best(results: list[dict], prefer_title: str | None) -> dict | None:
-        if not results:
-            return None
-        if prefer_title:
-            pref = prefer_title.lower().strip()
-            for r in results:
-                name = (r.get("trackName") or "").lower()
-                if pref and (pref in name or name in pref):
-                    return r
-        return results[0]
-
-    # Prefer last token as title hint when "Artist Title"
-    parts = term.rsplit(" ", 1)
-    title_hint = parts[-1] if len(parts) == 2 and len(parts[-1]) >= 2 else None
-
-    try:
-        hit = _best(_query(term), title_hint)
-        if hit:
-            return hit
     except Exception:
-        pass
+        return []
 
-    simple = re.sub(r"\([^)]*\)", "", term)
-    simple = re.sub(r"\b(feat\.?|ft\.?|remix|&)\b", " ", simple, flags=re.I)
-    simple = re.sub(r"\s+", " ", simple).strip(" -")
-    if simple and simple.lower() != term.lower():
-        try:
-            return _best(_query(simple), title_hint)
-        except Exception:
-            return None
+
+def _norm(s: str) -> str:
+    s = s.lower()
+    s = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", s)
+    s = re.sub(r"[^\w\sáéíóúüñ]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _is_confident_match(meta: dict, want_title: str, want_artist: str) -> bool:
+    """El resultado de iTunes debe coincidir con título Y artista del filename."""
+    got_title = _norm(meta.get("trackName") or "")
+    got_artist = _norm(meta.get("artistName") or "")
+    wt = _norm(want_title)
+    title_ok = bool(wt) and (wt in got_title or got_title in wt)
+
+    artist_words = {w for w in _norm(want_artist).split() if len(w) > 2}
+    artist_ok = (
+        any(w in got_artist for w in artist_words) if artist_words else True
+    )
+    return title_ok and artist_ok
+
+
+def search_itunes_confident(title: str, artist: str) -> dict | None:
+    """Busca en iTunes y solo devuelve resultados que coincidan con título+artista."""
+    queries = [f"{artist} {title}".strip()]
+    simple = re.sub(r"\b(feat\.?|ft\.?|remix|&|,)\b", " ", queries[0], flags=re.I)
+    simple = re.sub(r"\s+", " ", simple).strip()
+    if simple.lower() != queries[0].lower():
+        queries.append(simple)
+    if title and title.lower() not in [q.lower() for q in queries]:
+        queries.append(title)
+
+    for q in queries:
+        for meta in _itunes_query(q):
+            if _is_confident_match(meta, title, artist):
+                return meta
     return None
 
 
@@ -96,19 +104,24 @@ def prepare_track(
     force_artwork: bool = False,
     log: LogFn | None = None,
 ) -> bool:
-    title, artist, album = _guess_from_filename(path)
-    search_term = " ".join(x for x in (artist, title) if x) or path.stem
-    meta = search_itunes_artwork(search_term)
+    """El nombre de archivo manda: 'NN - Artista - Título.m4a' define los tags.
 
+    iTunes API solo aporta álbum y portada cuando el resultado coincide de
+    verdad con título+artista (evita tags de versiones equivocadas).
+    """
+    f_title, f_artist, _ = _guess_from_filename(path)
+    title, artist, album = f_title, f_artist, ""
+    art_url = None
+
+    meta = search_itunes_confident(f_title, f_artist) if f_title else None
     if meta:
-        title = meta.get("trackName") or title
-        artist = meta.get("artistName") or artist
-        album = meta.get("collectionName") or album
+        # Usar la forma canónica de iTunes (mayúsculas, acentos correctos)
+        title = meta.get("trackName") or f_title
+        artist = meta.get("artistName") or f_artist
+        album = meta.get("collectionName") or ""
         art_url = meta.get("artworkUrl100") or meta.get("artworkUrl60")
-    else:
-        art_url = None
-        if log:
-            log(f"Sin resultado iTunes para: {path.name}")
+    elif log:
+        log(f"Sin match confiable en iTunes: {path.name} (tags del filename)")
 
     has_art = _has_artwork(path)
     need_art = force_artwork or not has_art
@@ -124,18 +137,6 @@ def prepare_track(
             if log:
                 log(f"No se pudo descargar portada: {exc}")
             art_path = None
-
-    # Nothing useful to do
-    if not title and not artist and not album and not (art_path and art_path.is_file()):
-        if log:
-            log(f"Nada que etiquetar: {path.name}")
-        return True
-
-    # Already tagged + artwork and no new art → skip rewrite
-    if has_art and not force_artwork and not (art_path and art_path.is_file()) and meta is None:
-        if log:
-            log(f"Skip (ya tiene artwork, sin meta iTunes): {path.name}")
-        return True
 
     cmd = [_atomicparsley_bin(), str(path), "--overWrite"]
     if title:
@@ -161,7 +162,8 @@ def prepare_track(
             log(f"FAIL tags {path.name}: {(result.stderr or result.stdout).strip()}")
         return False
     if log:
-        log(f"OK tags: {path.name} → {artist} — {title}")
+        cover = "portada 600×600" if art_url and need_art else "portada existente"
+        log(f"OK: {path.name} → {artist} — {title} [{cover}]")
     return True
 
 

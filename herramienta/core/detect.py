@@ -232,15 +232,12 @@ def write_sysinfo(mount: Path, cfg: dict | None = None, log: LogFn | None = None
     elif log:
         log("SysInfoExtended ausente (recomendado generarlo con iTunes / udev)")
 
-    hashinfo = device / "HashInfo"
-    if hashinfo.is_file():
+    if not HASHAB_PATH.is_file() and not (device / "HashInfo").is_file():
         if log:
-            log(f"HashInfo OK ({hashinfo.stat().st_size} bytes)")
-    elif log:
-        log(
-            "AVISO: falta HashInfo — el Nano 6G no podrá firmar la DB. "
-            "Restaura con iTunes una vez o recupera HashInfo de un backup."
-        )
+            log(
+                "AVISO: falta libhashab (paru -S libhashab-git) — "
+                "sin él la DB no se firma y el Nano mostrará 0 canciones."
+            )
 
 
 def try_extract_hashinfo(mount: Path, log: LogFn | None = None) -> bool:
