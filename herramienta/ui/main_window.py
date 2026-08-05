@@ -147,11 +147,11 @@ class MainWindow(QMainWindow):
         self.device_info.setText(
             f"Montaje: {st.mount_path}\n"
             f"Espacio: {st.free_gb:.2f} GB libres / {st.total_gb:.2f} GB\n"
-            f"iTunesDB: {st.itunesdb_size} bytes\n"
             f"iTunesCDB: {st.itunescdb_size} bytes "
             f"{'OK' if st.itunescdb_ok else '⚠ VACÍO'}\n"
-            f"HashInfo: {st.hashinfo_size} bytes "
-            f"{'OK' if st.hashinfo_ok else '⚠ FALTA (crítico)'}\n"
+            f"Bases sqlite (.itlp): {'OK' if st.itlp_ok else '⚠ faltan'}\n"
+            f"libhashab (firma hashAB): "
+            f"{'OK' if st.hashab_ok else '⚠ FALTA (instala libhashab-git)'}\n"
             f"Carpetas Fxx: {st.f_folders}/50\n"
             f"Archivos en Music: {st.music_files}\n"
             f"SysInfo: {'OK' if st.sysinfo_ok else '⚠ revisar'}\n"
@@ -327,19 +327,16 @@ class MainWindow(QMainWindow):
         if not st.mounted:
             QMessageBox.warning(self, "iPod", "Conecta y monta el iPod primero.")
             return
-        if not st.hashinfo_ok:
-            ans = QMessageBox.question(
+        if not st.hashab_ok and not st.hashinfo_ok:
+            QMessageBox.warning(
                 self,
-                "Falta HashInfo",
-                "Sin HashInfo libgpod puede no firmar bien la DB del Nano 6G.\n\n"
-                "Aun así se puede sincronizar: se escribe iTunesDB y se espeja "
-                "a iTunesCDB (necesario para que el Nano no muestre 0 canciones).\n\n"
-                "Si tras expulsar sigue en 0, restaura con iTunes (Disk Mode) "
-                "para generar HashInfo y vuelve a sincronizar.\n\n"
-                "¿Continuar el sync de todos modos?",
+                "Falta libhashab",
+                "El Nano 6G necesita libhashab para firmar la base de datos "
+                "(sin él mostrará 0 canciones).\n\n"
+                "Instálalo con:\n    paru -S libhashab-git\n\n"
+                "y vuelve a intentar el sync.",
             )
-            if ans != QMessageBox.StandardButton.Yes:
-                return
+            return
         self.append_log(f"--- Sync {source} → {st.mount_path} ---")
         self._start_worker(
             run_sync(source, self.sync_playlist.text().strip(), self.sync_replace.isChecked())

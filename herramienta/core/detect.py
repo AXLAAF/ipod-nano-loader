@@ -12,6 +12,8 @@ from .config import NATIVE_BIN, load_config
 
 LogFn = Callable[[str], None]
 
+HASHAB_PATH = Path("/usr/lib/libgpod/libhashab.so")
+
 
 @dataclass
 class DeviceStatus:
@@ -25,6 +27,8 @@ class DeviceStatus:
     itunescdb_ok: bool = False
     hashinfo_ok: bool = False
     hashinfo_size: int = 0
+    hashab_ok: bool = False
+    itlp_ok: bool = False
     f_folders: int = 0
     music_files: int = 0
     sysinfo_ok: bool = False
@@ -122,6 +126,9 @@ def inspect_device(cfg: dict | None = None) -> DeviceStatus:
     status.itunescdb_ok = status.itunescdb_size > 0
     status.hashinfo_size = hashinfo.stat().st_size if hashinfo.is_file() else 0
     status.hashinfo_ok = status.hashinfo_size > 0
+    status.hashab_ok = HASHAB_PATH.is_file()
+    itlp = itunes / "iTunes Library.itlp" / "Library.itdb"
+    status.itlp_ok = itlp.is_file() and itlp.stat().st_size > 0
 
     music = mount / "iPod_Control" / "Music"
     status.f_folders = _count_f_folders(music)
@@ -137,18 +144,49 @@ def inspect_device(cfg: dict | None = None) -> DeviceStatus:
 
     if status.f_folders < 50:
         status.issues.append(f"Faltan carpetas F00–F49 ({status.f_folders}/50)")
-    if not status.hashinfo_ok:
+    if not status.hashab_ok and not status.hashinfo_ok:
         status.issues.append(
-            "Falta HashInfo — sin él libgpod no puede firmar la DB (checksum). "
-            "Restaura con iTunes una vez o recupera el archivo."
+            "Falta libhashab (AUR: libhashab-git) — sin él libgpod no puede "
+            "firmar la base del Nano 6G (hashAB)."
         )
     if not status.itunescdb_ok:
         status.issues.append("iTunesCDB ausente o vacío (el Nano 6G mostrará 0 canciones)")
     if not status.sysinfo_ok:
         status.issues.append("SysInfo incompleto o no verificado")
-    if not status.sysinfo_extended_ok:
-        status.issues.append("SysInfoExtended ausente o no es XML")
+    if not status.sysinfo_extended_ok or _sysinfo_extended_minimal(mount):
+        status.issues.append(
+            "SysInfoExtended ausente o mínimo — usar Reparar para leerlo del iPod por USB"
+        )
     return status
+
+
+def _sysinfo_extended_minimal(mount: Path) -> bool:
+    ext = mount / "iPod_Control" / "Device" / "SysInfoExtended"
+    return not ext.is_file() or ext.stat().st_size < 1000
+
+
+def refresh_sysinfo_extended(mount: Path, log: LogFn | None = None) -> bool:
+    """Lee el SysInfoExtended real del iPod vía USB (ipod-read-sysinfo-extended)."""
+    result = subprocess.run(["lsusb"], capture_output=True, text=True)
+    for line in result.stdout.splitlines():
+        if "05ac" in line.lower() and "ipod" in line.lower():
+            parts = line.split()
+            bus, dev = int(parts[1]), int(parts[3].rstrip(":"))
+            res = subprocess.run(
+                ["ipod-read-sysinfo-extended", str(bus), str(dev), str(mount)],
+                capture_output=True,
+                text=True,
+            )
+            ok = res.returncode == 0 and not _sysinfo_extended_minimal(mount)
+            if log:
+                log(
+                    f"SysInfoExtended {'actualizado' if ok else 'no se pudo leer'} "
+                    f"vía USB (bus {bus} dev {dev})"
+                )
+            return ok
+    if log:
+        log("No se encontró el iPod por USB (lsusb)")
+    return False
 
 
 def ensure_music_folders(mount: Path, log: LogFn | None = None) -> None:
@@ -275,19 +313,17 @@ def repair_structure(
     ensure_music_folders(mount, log=log)
     write_sysinfo(mount, cfg, log=log)
 
-    hashinfo = mount / "iPod_Control" / "Device" / "HashInfo"
-    if not hashinfo.is_file():
-        try_extract_hashinfo(mount, log=log)
+    if _sysinfo_extended_minimal(mount):
+        refresh_sysinfo_extended(mount, log=log)
+
+    if not HASHAB_PATH.is_file():
+        if log:
+            log(
+                "AVISO: falta libhashab. Instálalo con: paru -S libhashab-git "
+                "— sin él la base no se firma y el Nano mostrará 0 canciones."
+            )
 
     if init_db:
-        if not hashinfo.is_file():
-            if log:
-                log(
-                    "No se inicializa DB vacía: falta HashInfo. "
-                    "Restaura con iTunes (Disk Mode) y vuelve a abrir la app."
-                )
-            return inspect_device(cfg)
-
         binary = ensure_native_binary(log=log)
         cmd = [
             str(binary),

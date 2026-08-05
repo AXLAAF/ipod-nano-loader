@@ -21,6 +21,7 @@
 typedef struct {
     gchar *mount;
     gchar *source;
+    gchar *manifest;
     gchar *playlist_name;
     gchar *device_name;
     gchar *model;
@@ -35,6 +36,7 @@ static void print_usage(void) {
             "Uso: sync_ipod --mount PATH [--source DIR] [opciones]\n"
             "  --mount PATH           Punto de montaje del iPod\n"
             "  --source DIR           Carpeta con archivos .m4a/.mp3\n"
+            "  --manifest FILE        TSV: path\\ttitle\\tartist\\talbum\\tgenre\\tms\\ttrack_nr\n"
             "  --playlist-name NAME   Playlist personalizada (default: Playlist)\n"
             "  --device-name NAME     Nombre MPL / dispositivo (default: IPOD)\n"
             "  --model STR            ModelNumStr (default: MC525)\n"
@@ -47,6 +49,7 @@ static void print_usage(void) {
 static gboolean parse_args(int argc, char **argv, Options *opt, GError **error) {
     opt->mount = NULL;
     opt->source = NULL;
+    opt->manifest = NULL;
     opt->playlist_name = g_strdup("Playlist");
     opt->device_name = g_strdup("IPOD");
     opt->model = g_strdup("MC525");
@@ -62,6 +65,9 @@ static gboolean parse_args(int argc, char **argv, Options *opt, GError **error) 
         } else if (g_strcmp0(argv[i], "--source") == 0 && i + 1 < argc) {
             g_free(opt->source);
             opt->source = g_strdup(argv[++i]);
+        } else if (g_strcmp0(argv[i], "--manifest") == 0 && i + 1 < argc) {
+            g_free(opt->manifest);
+            opt->manifest = g_strdup(argv[++i]);
         } else if (g_strcmp0(argv[i], "--playlist-name") == 0 && i + 1 < argc) {
             g_free(opt->playlist_name);
             opt->playlist_name = g_strdup(argv[++i]);
@@ -95,9 +101,9 @@ static gboolean parse_args(int argc, char **argv, Options *opt, GError **error) 
         g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED, "Falta --mount");
         return FALSE;
     }
-    if (!opt->init_only && !opt->source) {
+    if (!opt->init_only && !opt->source && !opt->manifest) {
         g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
-                    "Falta --source (o usa --init-only)");
+                    "Falta --source o --manifest (o usa --init-only)");
         return FALSE;
     }
     return TRUE;
@@ -106,6 +112,7 @@ static gboolean parse_args(int argc, char **argv, Options *opt, GError **error) 
 static void free_options(Options *opt) {
     g_free(opt->mount);
     g_free(opt->source);
+    g_free(opt->manifest);
     g_free(opt->playlist_name);
     g_free(opt->device_name);
     g_free(opt->model);
@@ -171,6 +178,135 @@ static Itdb_Playlist *ensure_named_playlist(Itdb_iTunesDB *db, const char *name)
     return pl;
 }
 
+/* "01 - Artista - Título.m4a" → artist/title; si no coincide, title = stem */
+static void guess_from_filename(const char *path, gchar **title, gchar **artist) {
+    gchar *base = g_path_get_basename(path);
+    gchar *dot = strrchr(base, '.');
+    if (dot) {
+        *dot = '\0';
+    }
+    const char *p = base;
+    while (g_ascii_isdigit(*p)) {
+        p++;
+    }
+    if (p > base && strncmp(p, " - ", 3) == 0) {
+        p += 3;
+    } else {
+        p = base;
+    }
+    const char *sep = strstr(p, " - ");
+    if (sep) {
+        *artist = g_strndup(p, sep - p);
+        *title = g_strdup(sep + 3);
+    } else {
+        *artist = NULL;
+        *title = g_strdup(p);
+    }
+    g_free(base);
+}
+
+static gboolean add_one_track(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
+                              Itdb_Playlist *playlist, const char *path,
+                              const char *title, const char *artist,
+                              const char *album, const char *genre,
+                              gint tracklen_ms, gint track_nr) {
+    Itdb_Track *track = itdb_track_new();
+    itdb_track_add(db, track, -1);
+
+    gchar *g_title = NULL;
+    gchar *g_artist = NULL;
+    if (!title || !*title) {
+        guess_from_filename(path, &g_title, &g_artist);
+        title = g_title;
+        if (!artist || !*artist) {
+            artist = g_artist;
+        }
+    }
+
+    track->title = g_strdup(title ? title : "");
+    if (artist && *artist) {
+        track->artist = g_strdup(artist);
+    }
+    if (album && *album) {
+        track->album = g_strdup(album);
+    }
+    if (genre && *genre) {
+        track->genre = g_strdup(genre);
+    }
+    if (tracklen_ms > 0) {
+        track->tracklen = tracklen_ms;
+    }
+    if (track_nr > 0) {
+        track->track_nr = track_nr;
+    }
+    track->mediatype = ITDB_MEDIATYPE_AUDIO;
+
+    g_free(g_title);
+    g_free(g_artist);
+
+    GError *cp_err = NULL;
+    if (itdb_cp_track_to_ipod(track, path, &cp_err)) {
+        itdb_playlist_add_track(mpl, track, -1);
+        itdb_playlist_add_track(playlist, track, -1);
+        fprintf(stdout, "COPIED %s | %s — %s\n", path,
+                track->artist ? track->artist : "?", track->title);
+        fflush(stdout);
+        return TRUE;
+    }
+    fprintf(stderr, "FAIL %s: %s\n", path,
+            cp_err ? cp_err->message : "error desconocido");
+    if (cp_err) {
+        g_error_free(cp_err);
+    }
+    itdb_track_remove(track);
+    return FALSE;
+}
+
+static gboolean is_audio_file(const char *name) {
+    return g_str_has_suffix(name, ".m4a") || g_str_has_suffix(name, ".M4A") ||
+           g_str_has_suffix(name, ".mp3") || g_str_has_suffix(name, ".MP3") ||
+           g_str_has_suffix(name, ".aac") || g_str_has_suffix(name, ".AAC");
+}
+
+static int copy_from_manifest(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
+                              Itdb_Playlist *playlist, const char *manifest) {
+    gchar *contents = NULL;
+    if (!g_file_get_contents(manifest, &contents, NULL, NULL)) {
+        fprintf(stderr, "ERROR: no se pudo leer manifest: %s\n", manifest);
+        return -1;
+    }
+    int ok = 0;
+    int fail = 0;
+    gchar **lines = g_strsplit(contents, "\n", -1);
+    for (gchar **l = lines; *l; l++) {
+        if (!**l) {
+            continue;
+        }
+        gchar **f = g_strsplit(*l, "\t", 7);
+        guint n = g_strv_length(f);
+        if (n >= 1 && f[0][0]) {
+            const char *title = n > 1 ? f[1] : NULL;
+            const char *artist = n > 2 ? f[2] : NULL;
+            const char *album = n > 3 ? f[3] : NULL;
+            const char *genre = n > 4 ? f[4] : NULL;
+            gint ms = n > 5 ? atoi(f[5]) : 0;
+            gint nr = n > 6 ? atoi(f[6]) : 0;
+            if (add_one_track(db, mpl, playlist, f[0], title, artist, album,
+                              genre, ms, nr)) {
+                ok++;
+            } else {
+                fail++;
+            }
+        }
+        g_strfreev(f);
+    }
+    g_strfreev(lines);
+    g_free(contents);
+    fprintf(stdout, "SUMMARY copied=%d failed=%d\n", ok, fail);
+    fflush(stdout);
+    return fail > 0 && ok == 0 ? -1 : ok;
+}
+
 static int copy_tracks(Itdb_iTunesDB *db, Itdb_Playlist *mpl, Itdb_Playlist *playlist,
                        const char *source_dir) {
     GDir *dir = g_dir_open(source_dir, 0, NULL);
@@ -183,34 +319,14 @@ static int copy_tracks(Itdb_iTunesDB *db, Itdb_Playlist *mpl, Itdb_Playlist *pla
     int fail = 0;
     const gchar *filename;
     while ((filename = g_dir_read_name(dir))) {
-        if (!g_str_has_suffix(filename, ".m4a") &&
-            !g_str_has_suffix(filename, ".M4A") &&
-            !g_str_has_suffix(filename, ".mp3") &&
-            !g_str_has_suffix(filename, ".MP3") &&
-            !g_str_has_suffix(filename, ".aac") &&
-            !g_str_has_suffix(filename, ".AAC")) {
+        if (!is_audio_file(filename)) {
             continue;
         }
-
         gchar *full_path = g_build_filename(source_dir, filename, NULL);
-        Itdb_Track *track = itdb_track_new();
-        itdb_track_add(db, track, -1);
-
-        GError *cp_err = NULL;
-        if (itdb_cp_track_to_ipod(track, full_path, &cp_err)) {
-            itdb_playlist_add_track(mpl, track, -1);
-            itdb_playlist_add_track(playlist, track, -1);
+        if (add_one_track(db, mpl, playlist, full_path, NULL, NULL, NULL, NULL, 0, 0)) {
             ok++;
-            fprintf(stdout, "COPIED %s\n", filename);
-            fflush(stdout);
         } else {
             fail++;
-            fprintf(stderr, "FAIL %s: %s\n", filename,
-                    cp_err ? cp_err->message : "error desconocido");
-            if (cp_err) {
-                g_error_free(cp_err);
-            }
-            itdb_track_remove(track);
         }
         g_free(full_path);
     }
@@ -243,41 +359,24 @@ static void report_db_files(const char *mount) {
     fflush(stdout);
 }
 
-/* Nano 6G ignora iTunesDB si iTunesCDB está vacío/desfasado.
- * Sin HashInfo, itdb_write a veces no regenera el CDB: espejamos el DB. */
-static gboolean mirror_db_to_cdb(const char *mount, GError **error) {
+/* El CDB del Nano 6G lo escribe itdb_write() con hashAB (requiere
+ * /usr/lib/libgpod/libhashab.so). Solo avisamos si quedó desfasado. */
+static void warn_if_cdb_stale(const char *mount) {
     gchar *db = g_build_filename(mount, "iPod_Control", "iTunes", "iTunesDB", NULL);
     gchar *cdb = g_build_filename(mount, "iPod_Control", "iTunes", "iTunesCDB", NULL);
-    gboolean ok = TRUE;
+    GStatBuf st_db, st_cdb;
 
-    if (!g_file_test(db, G_FILE_TEST_IS_REGULAR)) {
-        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_NOENT, "iTunesDB ausente tras write");
-        ok = FALSE;
-    } else {
-        GStatBuf st_db, st_cdb;
-        gboolean need = TRUE;
-        if (g_stat(db, &st_db) == 0 && g_file_test(cdb, G_FILE_TEST_IS_REGULAR) &&
-            g_stat(cdb, &st_cdb) == 0 && st_db.st_size == st_cdb.st_size &&
-            st_cdb.st_mtime >= st_db.st_mtime) {
-            need = FALSE;
-        }
-        if (need) {
-            gchar *contents = NULL;
-            gsize length = 0;
-            if (!g_file_get_contents(db, &contents, &length, error)) {
-                ok = FALSE;
-            } else if (!g_file_set_contents(cdb, contents, length, error)) {
-                ok = FALSE;
-            } else {
-                fprintf(stdout, "OK mirrored iTunesDB -> iTunesCDB (%zu bytes)\n", (size_t)length);
-                fflush(stdout);
-            }
-            g_free(contents);
+    if (g_stat(db, &st_db) == 0) {
+        if (!g_file_test(cdb, G_FILE_TEST_IS_REGULAR) ||
+            (g_stat(cdb, &st_cdb) == 0 && st_cdb.st_mtime < st_db.st_mtime)) {
+            fprintf(stderr,
+                    "WARN: iTunesCDB ausente o más viejo que iTunesDB.\n"
+                    "      Verifica que /usr/lib/libgpod/libhashab.so esté instalado\n"
+                    "      (paquete AUR libhashab-git) para que libgpod firme el CDB.\n");
         }
     }
     g_free(db);
     g_free(cdb);
-    return ok;
 }
 
 int main(int argc, char **argv) {
@@ -300,13 +399,12 @@ int main(int argc, char **argv) {
 
     ensure_music_folders(opt.mount);
 
-    if (!has_hashinfo(opt.mount)) {
+    if (!has_hashinfo(opt.mount) &&
+        !g_file_test("/usr/lib/libgpod/libhashab.so", G_FILE_TEST_IS_REGULAR)) {
         fprintf(stderr,
-                "WARN: falta iPod_Control/Device/HashInfo.\n"
-                "      El Nano 6G necesita este archivo (libgpod lo crea al leer\n"
-                "      una iTunesDB/iTunesCDB firmada por iTunes). Sin él, la\n"
-                "      escritura puede fallar con 'Unsupported checksum type'.\n"
-                "      Solución: restaurar con iTunes una vez, o recuperar HashInfo.\n");
+                "WARN: no hay HashInfo ni libhashab instalado.\n"
+                "      El Nano 6G necesita libhashab.so (AUR: libhashab-git)\n"
+                "      para firmar la base con hashAB.\n");
     }
 
     Itdb_iTunesDB *db = NULL;
@@ -350,7 +448,11 @@ int main(int argc, char **argv) {
 
     int copied = 0;
     if (!opt.init_only) {
-        copied = copy_tracks(db, mpl, playlist, opt.source);
+        if (opt.manifest) {
+            copied = copy_from_manifest(db, mpl, playlist, opt.manifest);
+        } else {
+            copied = copy_tracks(db, mpl, playlist, opt.source);
+        }
         if (copied < 0) {
             itdb_free(db);
             free_options(&opt);
@@ -377,17 +479,7 @@ int main(int argc, char **argv) {
         return 5;
     }
 
-    error = NULL;
-    if (!mirror_db_to_cdb(opt.mount, &error)) {
-        fprintf(stderr, "ERROR espejando CDB: %s\n",
-                error ? error->message : "desconocido");
-        if (error) {
-            g_error_free(error);
-        }
-        itdb_free(db);
-        free_options(&opt);
-        return 5;
-    }
+    warn_if_cdb_stale(opt.mount);
 
     report_db_files(opt.mount);
     fprintf(stdout, "DONE tracks_in_db=%u copied_this_run=%d\n",

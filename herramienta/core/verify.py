@@ -39,9 +39,9 @@ def verify_sync(min_files: int = 1, cfg: dict | None = None) -> VerifyReport:
         f"Faltan carpetas Fxx ({status.f_folders}/50)",
     )
     check(
-        status.hashinfo_ok,
-        f"HashInfo OK ({status.hashinfo_size} bytes)",
-        "Falta HashInfo — no se puede firmar la DB del Nano 6G",
+        status.hashab_ok or status.hashinfo_ok,
+        "Firma de DB disponible (libhashab / HashInfo)",
+        "Falta libhashab (AUR: libhashab-git) — la DB no se puede firmar",
     )
     check(
         status.itunescdb_size > 0,
@@ -49,9 +49,9 @@ def verify_sync(min_files: int = 1, cfg: dict | None = None) -> VerifyReport:
         "iTunesCDB vacío o ausente — el Nano mostrará 0 canciones",
     )
     check(
-        status.itunesdb_size > 0,
-        f"iTunesDB OK ({status.itunesdb_size} bytes)",
-        "iTunesDB vacío o ausente",
+        status.itlp_ok,
+        "Bases sqlite (iTunes Library.itlp) OK",
+        "Faltan las bases sqlite que lee el Nano 6G — re-sincroniza",
     )
     check(
         status.music_files >= min_files,
