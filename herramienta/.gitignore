@@ -1,0 +1,9 @@
+native/sync_ipod
+__pycache__/
+**/__pycache__/
+*.pyc
+.venv/
+venv/
+*.jpg
+*.png
+.DS_Store

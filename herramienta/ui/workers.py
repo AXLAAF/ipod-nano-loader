@@ -1,0 +1,85 @@
+"""Workers en segundo plano para no congelar la GUI."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QThread, Signal
+
+
+class LogWorker(QThread):
+    log = Signal(str)
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn, parent=None):
+        super().__init__(parent)
+        self._fn = fn
+        self._cancel = False
+
+    def cancel(self) -> None:
+        self._cancel = True
+
+    def is_cancelled(self) -> bool:
+        return self._cancel
+
+    def run(self) -> None:
+        try:
+            result = self._fn(self.log.emit, self.is_cancelled)
+            if not self._cancel:
+                self.finished_ok.emit(result)
+        except Exception as exc:  # noqa: BLE001 — mostrar en UI
+            self.failed.emit(str(exc))
+
+
+def run_download(queries: list[str], output_dir: Path, bitrate: str):
+    from core.download import download_songs
+
+    def job(log, cancel_check):
+        return download_songs(
+            queries, output_dir, bitrate=bitrate, log=log, cancel_check=cancel_check
+        )
+
+    return job
+
+
+def run_prepare(folder: Path, force: bool):
+    from core.prepare import prepare_folder
+
+    def job(log, cancel_check):
+        return prepare_folder(
+            folder, force_artwork=force, log=log, cancel_check=cancel_check
+        )
+
+    return job
+
+
+def run_sync(source: Path, playlist: str, replace: bool):
+    from core.sync import sync_folder
+
+    def job(log, cancel_check):
+        _ = cancel_check
+        return sync_folder(source, playlist_name=playlist, replace=replace, log=log)
+
+    return job
+
+
+def run_repair(init_db: bool):
+    from core.detect import repair_structure
+
+    def job(log, cancel_check):
+        _ = cancel_check
+        return repair_structure(init_db=init_db, log=log)
+
+    return job
+
+
+def run_eject():
+    from core.eject import safe_eject
+
+    def job(log, cancel_check):
+        _ = cancel_check
+        safe_eject(log=log)
+        return True
+
+    return job
