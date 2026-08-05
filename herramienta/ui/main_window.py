@@ -170,7 +170,7 @@ class MainWindow(QMainWindow):
 
         form = QFormLayout()
         self.dl_outdir = QLineEdit(
-            str(Path(self.cfg["library_dir"]) / "Nueva")
+            str(Path(self.cfg["library_dir"]) / "Playlist" / "Nueva")
         )
         browse = QPushButton("…")
         browse.setFixedWidth(36)
@@ -245,7 +245,7 @@ class MainWindow(QMainWindow):
         w = QWidget()
         v = QVBoxLayout(w)
         form = QFormLayout()
-        default = str(Path(self.cfg["library_dir"]) / "Be")
+        default = str(Path(self.cfg["library_dir"]) / "Playlist")
         self.prep_dir = QLineEdit(default)
         browse = QPushButton("…")
         browse.setFixedWidth(36)
@@ -259,8 +259,10 @@ class MainWindow(QMainWindow):
         v.addLayout(form)
 
         help_l = QLabel(
-            "Busca carátulas 600×600 en la API de iTunes e incrusta title/artist/album "
-            "con atomicparsley. Omite portada si el archivo ya tiene artwork."
+            "Si la carpeta tiene un export de TuneMyMusic (.txt, 'Artista - Título'), "
+            "se usa como fuente de verdad para los tags. La API de iTunes aporta "
+            "álbum y portada oficial 600×600 solo con match confiable; se incrusta "
+            "con atomicparsley. Marca 'Forzar' para reemplazar portadas de YouTube."
         )
         help_l.setWordWrap(True)
         v.addWidget(help_l)
@@ -276,6 +278,15 @@ class MainWindow(QMainWindow):
         if path:
             line.setText(path)
 
+    def _browse_sync_dir(self) -> None:
+        path = QFileDialog.getExistingDirectory(
+            self, "Carpeta fuente", self.sync_dir.text()
+        )
+        if path:
+            self.sync_dir.setText(path)
+            # Continuidad: la playlist del iPod se llama como la carpeta
+            self.sync_playlist.setText(Path(path).name)
+
     def _prepare(self) -> None:
         folder = Path(self.prep_dir.text()).expanduser()
         if not folder.is_dir():
@@ -289,17 +300,20 @@ class MainWindow(QMainWindow):
         w = QWidget()
         v = QVBoxLayout(w)
         form = QFormLayout()
-        default = str(Path(self.cfg["library_dir"]) / "Be")
+        default = str(Path(self.cfg["library_dir"]) / "Playlist")
         self.sync_dir = QLineEdit(default)
         browse = QPushButton("…")
         browse.setFixedWidth(36)
-        browse.clicked.connect(lambda: self._browse_into(self.sync_dir))
+        browse.clicked.connect(self._browse_sync_dir)
         row = QHBoxLayout()
         row.addWidget(self.sync_dir)
         row.addWidget(browse)
         form.addRow("Carpeta fuente", row)
 
-        self.sync_playlist = QLineEdit(self.cfg.get("default_playlist", "Playlist"))
+        self.sync_playlist = QLineEdit("")
+        self.sync_playlist.setPlaceholderText(
+            "(vacío = nombre de la carpeta fuente)"
+        )
         form.addRow("Nombre playlist", self.sync_playlist)
         self.sync_replace = QCheckBox("Reemplazar base de datos (empezar de cero)")
         form.addRow("", self.sync_replace)

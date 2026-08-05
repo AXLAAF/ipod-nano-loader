@@ -134,7 +134,7 @@ def sync_folder(
         "--mount",
         str(mount),
         "--playlist-name",
-        playlist_name or cfg.get("default_playlist", "Playlist"),
+        playlist_name or source.name,
         "--device-name",
         cfg.get("device_playlist_name", mount.name),
         "--model",

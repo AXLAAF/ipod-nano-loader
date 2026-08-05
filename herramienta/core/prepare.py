@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import subprocess
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Callable
 from urllib.parse import quote_plus
@@ -13,6 +14,8 @@ from urllib.request import urlretrieve
 import requests
 
 LogFn = Callable[[str], None]
+
+ExportEntry = tuple[str, str]  # (artist, title) exactos de Apple Music
 
 
 def _guess_from_filename(path: Path) -> tuple[str, str, str]:
@@ -57,45 +60,155 @@ def _itunes_query(term: str, timeout: float = 12.0) -> list[dict]:
 
 
 def _norm(s: str) -> str:
+    """minúsculas + sin acentos + sin paréntesis/puntuación (DÁKITI == Dakiti)."""
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(c for c in s if not unicodedata.combining(c))
     s = s.lower()
     s = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", s)
-    s = re.sub(r"[^\w\sáéíóúüñ]", " ", s)
+    s = re.sub(r"[^\w\s]", " ", s)
     return re.sub(r"\s+", " ", s).strip()
 
 
-def _is_confident_match(meta: dict, want_title: str, want_artist: str) -> bool:
-    """El resultado de iTunes debe coincidir con título Y artista del filename."""
+def _norm_full(s: str) -> str:
+    """Como _norm pero conservando el contenido de paréntesis (Remix, etc.)."""
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    s = s.lower()
+    s = re.sub(r"[^\w\s]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _match_score(meta: dict, want_title: str, want_artist: str) -> float:
+    """0 = rechazado. Exige título coincidente y solapamiento fuerte de artistas
+    en al menos una dirección (evita 'Yostin Mora' para 'Mora & JHAYCO')."""
     got_title = _norm(meta.get("trackName") or "")
     got_artist = _norm(meta.get("artistName") or "")
     wt = _norm(want_title)
-    title_ok = bool(wt) and (wt in got_title or got_title in wt)
+    if not wt or not (wt in got_title or got_title in wt):
+        return 0.0
 
-    artist_words = {w for w in _norm(want_artist).split() if len(w) > 2}
-    artist_ok = (
-        any(w in got_artist for w in artist_words) if artist_words else True
-    )
-    return title_ok and artist_ok
+    want_words = [w for w in _norm(want_artist).split() if len(w) > 2]
+    got_words = [w for w in got_artist.split() if len(w) > 2]
+    if not want_words or not got_words:
+        return 0.0
+
+    want_hits = sum(1 for w in want_words if w in got_artist) / len(want_words)
+    got_hits = sum(1 for w in got_words if w in _norm(want_artist)) / len(got_words)
+    if max(want_hits, got_hits) < 0.6:
+        return 0.0
+
+    score = 1.0 + want_hits + got_hits
+    # Bonus si el título completo (con Remix/paréntesis) coincide exacto
+    if _norm_full(meta.get("trackName") or "") == _norm_full(want_title):
+        score += 1.0
+    return score
+
+
+def _first_artist(artist: str) -> str:
+    return re.split(r"\s*[,&]\s*|\s+y\s+", artist)[0].strip() if artist else ""
 
 
 def search_itunes_confident(title: str, artist: str) -> dict | None:
-    """Busca en iTunes y solo devuelve resultados que coincidan con título+artista."""
-    queries = [f"{artist} {title}".strip()]
-    simple = re.sub(r"\b(feat\.?|ft\.?|remix|&|,)\b", " ", queries[0], flags=re.I)
-    simple = re.sub(r"\s+", " ", simple).strip()
-    if simple.lower() != queries[0].lower():
-        queries.append(simple)
-    if title and title.lower() not in [q.lower() for q in queries]:
-        queries.append(title)
+    """Busca en iTunes y devuelve el mejor resultado que coincida título+artista."""
+    first_artist = _first_artist(artist)
+    raw_queries = [f"{artist} {title}", f"{first_artist} {title}", title]
+    queries: list[str] = []
+    for q in raw_queries:
+        q = re.sub(r"\b(feat\.?|ft\.?)\b", " ", q, flags=re.I)
+        q = re.sub(r"[&,]", " ", q)
+        q = re.sub(r"\s+", " ", q).strip()
+        if q and q.lower() not in [x.lower() for x in queries]:
+            queries.append(q)
 
+    best: dict | None = None
+    best_score = 0.0
     for q in queries:
         for meta in _itunes_query(q):
-            if _is_confident_match(meta, title, artist):
-                return meta
+            score = _match_score(meta, title, artist)
+            if score > best_score:
+                best, best_score = meta, score
+    return best if best_score > 0 else None
+
+
+def _deezer_query(q: str, timeout: float = 12.0) -> list[dict]:
+    try:
+        resp = requests.get(
+            "https://api.deezer.com/search",
+            params={"q": q, "limit": 10},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        return list(resp.json().get("data") or [])
+    except Exception:
+        return []
+
+
+def search_official(title: str, artist: str) -> dict | None:
+    """Álbum + portada oficial del track.
+
+    1) iTunes Search API (solo cubre la iTunes Store: sellos como Rimas /
+       Bad Bunny no aparecen ahí).
+    2) Deezer API (catálogo completo, misma portada oficial del álbum,
+       cover_xl 1000×1000) con la misma validación estricta.
+    """
+    meta = search_itunes_confident(title, artist)
+    if meta:
+        return meta
+
+    first = _first_artist(artist)
+    queries = [f'artist:"{first}" track:"{title}"', f"{first} {title}"]
+    if artist.lower() != first.lower():
+        queries.append(f"{artist} {title}")
+
+    best: dict | None = None
+    best_score = 0.0
+    for q in queries:
+        for item in _deezer_query(q):
+            album = item.get("album") or {}
+            candidate = {
+                "trackName": item.get("title") or "",
+                "artistName": (item.get("artist") or {}).get("name") or "",
+                "collectionName": album.get("title") or "",
+                "artworkUrl100": album.get("cover_xl") or album.get("cover_big") or "",
+            }
+            score = _match_score(candidate, title, artist)
+            if score > best_score:
+                best, best_score = candidate, score
+        if best_score >= 3:
+            break
+    return best if best_score > 0 else None
+
+
+def load_export(folder: Path) -> list[ExportEntry]:
+    """Carga exports de TuneMyMusic (líneas 'Artista - Título') de la carpeta."""
+    entries: list[ExportEntry] = []
+    for txt in sorted(folder.glob("*.txt")):
+        for line in txt.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
+            line = line.strip()
+            if not line or " - " not in line:
+                continue
+            art, _, tit = line.partition(" - ")
+            if art.strip() and tit.strip():
+                entries.append((art.strip(), tit.strip()))
+    return entries
+
+
+def find_in_export(
+    entries: list[ExportEntry], f_artist: str, f_title: str
+) -> ExportEntry | None:
+    """Empareja el (artista, título) del filename con la entrada exacta del export."""
+    na, nt = _norm(f_artist), _norm(f_title)
+    for art, tit in entries:
+        if _norm(art) == na and _norm(tit) == nt:
+            return art, tit
+    for art, tit in entries:
+        if _norm(tit) == nt:
+            return art, tit
     return None
 
 
 def artwork_url_hires(artwork_url: str, size: int = 600) -> str:
-    # iTunes URLs end with 100x100bb.jpg etc.
+    # iTunes: ...100x100bb.jpg → 600x600bb.jpg; URLs de Deezer pasan intactas.
     return re.sub(r"\d+x\d+bb", f"{size}x{size}bb", artwork_url)
 
 
@@ -103,25 +216,34 @@ def prepare_track(
     path: Path,
     force_artwork: bool = False,
     log: LogFn | None = None,
+    export_entries: list[ExportEntry] | None = None,
 ) -> bool:
-    """El nombre de archivo manda: 'NN - Artista - Título.m4a' define los tags.
+    """Tags con nombres exactos de Apple Music.
 
-    iTunes API solo aporta álbum y portada cuando el resultado coincide de
-    verdad con título+artista (evita tags de versiones equivocadas).
+    Fuente de verdad: el export de TuneMyMusic ('Artista - Título') si existe
+    en la carpeta; si no, el nombre de archivo 'NN - Artista - Título.m4a'.
+    iTunes API aporta álbum y portada oficial solo con match confiable.
     """
     f_title, f_artist, _ = _guess_from_filename(path)
+
+    if export_entries:
+        hit = find_in_export(export_entries, f_artist, f_title)
+        if hit:
+            f_artist, f_title = hit
+        elif log:
+            log(f"No está en el export: {path.name}")
+
     title, artist, album = f_title, f_artist, ""
     art_url = None
 
-    meta = search_itunes_confident(f_title, f_artist) if f_title else None
+    # Los tags SIEMPRE salen del export/filename (nombres exactos de Apple Music);
+    # el servicio solo aporta álbum y portada oficial.
+    meta = search_official(f_title, f_artist) if f_title else None
     if meta:
-        # Usar la forma canónica de iTunes (mayúsculas, acentos correctos)
-        title = meta.get("trackName") or f_title
-        artist = meta.get("artistName") or f_artist
         album = meta.get("collectionName") or ""
         art_url = meta.get("artworkUrl100") or meta.get("artworkUrl60")
     elif log:
-        log(f"Sin match confiable en iTunes: {path.name} (tags del filename)")
+        log(f"Sin portada oficial encontrada: {path.name} (conserva la actual)")
 
     has_art = _has_artwork(path)
     need_art = force_artwork or not has_art
@@ -174,11 +296,16 @@ def prepare_folder(
     cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[int, int]:
     files = sorted(folder.glob("*.m4a")) + sorted(folder.glob("*.M4A"))
+    entries = load_export(folder)
+    if log and entries:
+        log(f"Export TuneMyMusic detectado: {len(entries)} entradas (fuente de verdad)")
     ok = fail = 0
     for path in files:
         if cancel_check and cancel_check():
             break
-        if prepare_track(path, force_artwork=force_artwork, log=log):
+        if prepare_track(
+            path, force_artwork=force_artwork, log=log, export_entries=entries
+        ):
             ok += 1
         else:
             fail += 1
