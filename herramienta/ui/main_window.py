@@ -146,12 +146,6 @@ class MainWindow(QMainWindow):
         title.setObjectName("consoleTitle")
         head.addWidget(title)
         head.addStretch()
-        clear_btn = QPushButton("Limpiar")
-        clear_btn.setObjectName("ghostBtn")
-        clear_btn.setFixedHeight(28)
-        clear_btn.clicked.connect(self.log.clear)
-        head.addWidget(clear_btn)
-        v.addLayout(head)
 
         self.log = QPlainTextEdit()
         self.log.setObjectName("logView")
@@ -162,6 +156,13 @@ class MainWindow(QMainWindow):
         mono.setPointSize(10)
         self.log.setFont(mono)
         self.log.setMinimumHeight(160)
+
+        clear_btn = QPushButton("Limpiar")
+        clear_btn.setObjectName("ghostBtn")
+        clear_btn.setFixedHeight(28)
+        clear_btn.clicked.connect(self.log.clear)
+        head.addWidget(clear_btn)
+        v.addLayout(head)
         v.addWidget(self.log, stretch=1)
         return frame
 
