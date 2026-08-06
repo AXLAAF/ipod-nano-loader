@@ -4,20 +4,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer
 from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
+    QGraphicsOpacityEffect,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMessageBox,
-    QPushButton,
     QPlainTextEdit,
+    QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -29,6 +32,7 @@ from core.detect import inspect_device
 from core.download import load_list_file, parse_song_list
 from core.library_check import format_library_report
 from core.verify import format_report, verify_sync
+from ui.theme import load_fonts, stylesheet
 from ui.workers import (
     LogWorker,
     run_audit_library,
@@ -41,49 +45,143 @@ from ui.workers import (
 )
 
 
+def _path_row(line: QLineEdit, on_browse) -> QHBoxLayout:
+    browse = QPushButton("…")
+    browse.setObjectName("ghostBtn")
+    browse.setFixedWidth(40)
+    browse.clicked.connect(on_browse)
+    row = QHBoxLayout()
+    row.setSpacing(8)
+    row.addWidget(line, stretch=1)
+    row.addWidget(browse)
+    return row
+
+
+def _hint(text: str) -> QLabel:
+    lab = QLabel(text)
+    lab.setObjectName("sectionHint")
+    lab.setWordWrap(True)
+    lab.setProperty("class", "help")
+    return lab
+
+
+def _section_title(text: str) -> QLabel:
+    lab = QLabel(text)
+    lab.setObjectName("sectionTitle")
+    return lab
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("iPod Nano Loader — MC525")
-        self.resize(920, 680)
+        load_fonts()
+        self.setStyleSheet(stylesheet())
+        self.setWindowTitle("Nano Loader — iPod MC525")
+        self.resize(980, 720)
+        self.setMinimumSize(860, 620)
         self.cfg = load_config()
         self._worker: LogWorker | None = None
+        self._pulse: QPropertyAnimation | None = None
 
         root = QWidget()
+        root.setObjectName("root")
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
+        layout.setContentsMargins(22, 18, 22, 16)
+        layout.setSpacing(14)
 
-        header = QLabel("iPod Nano Loader")
-        header_font = QFont()
-        header_font.setPointSize(18)
-        header_font.setBold(True)
-        header.setFont(header_font)
-        sub = QLabel("Pipeline completo: descarga → tags → sync dual DB → verificar → eject")
-        sub.setStyleSheet("color: #666;")
-        layout.addWidget(header)
-        layout.addWidget(sub)
+        layout.addWidget(self._build_header())
 
         self.tabs = QTabWidget()
-        layout.addWidget(self.tabs, stretch=1)
+        self.tabs.setDocumentMode(True)
+        layout.addWidget(self.tabs, stretch=3)
 
-        self.tabs.addTab(self._build_device_tab(), "1. Dispositivo")
-        self.tabs.addTab(self._build_download_tab(), "2. Descargar")
-        self.tabs.addTab(self._build_prepare_tab(), "3. Preparar")
-        self.tabs.addTab(self._build_sync_tab(), "4. Sincronizar")
-        self.tabs.addTab(self._build_verify_tab(), "5. Verificar y expulsar")
+        self.tabs.addTab(self._build_device_tab(), "Dispositivo")
+        self.tabs.addTab(self._build_download_tab(), "Descargar")
+        self.tabs.addTab(self._build_prepare_tab(), "Preparar")
+        self.tabs.addTab(self._build_sync_tab(), "Sincronizar")
+        self.tabs.addTab(self._build_verify_tab(), "Verificar")
 
-        self.log = QPlainTextEdit()
-        self.log.setReadOnly(True)
-        self.log.setMaximumBlockCount(5000)
-        self.log.setPlaceholderText("Registro de operaciones…")
-        mono = QFont("Cascadia Code")
-        if not mono.exactMatch():
-            mono = QFont("monospace")
-        mono.setPointSize(10)
-        self.log.setFont(mono)
-        layout.addWidget(self.log, stretch=1)
+        layout.addWidget(self._build_console(), stretch=2)
 
         self.refresh_device()
+        QTimer.singleShot(80, self._intro_motion)
+
+    # --- chrome ------------------------------------------------------------
+    def _build_header(self) -> QWidget:
+        bar = QFrame()
+        bar.setObjectName("headerBar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(2, 0, 2, 4)
+        row.setSpacing(16)
+
+        brand = QVBoxLayout()
+        brand.setSpacing(0)
+        title = QLabel("NANO LOADER")
+        title.setObjectName("brandMark")
+        sub = QLabel("AXL · descarga · tags · sync firmado · eject")
+        sub.setObjectName("brandSub")
+        brand.addWidget(title)
+        brand.addWidget(sub)
+        row.addLayout(brand, stretch=1)
+
+        self.status_badge = QLabel("Buscando iPod…")
+        self.status_badge.setObjectName("statusBadge")
+        self.status_badge.setProperty("state", "off")
+        self.status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status_badge.setMinimumWidth(210)
+        row.addWidget(self.status_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
+        return bar
+
+    def _build_console(self) -> QWidget:
+        frame = QFrame()
+        frame.setObjectName("consoleFrame")
+        v = QVBoxLayout(frame)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 10, 0)
+        title = QLabel("REGISTRO")
+        title.setObjectName("consoleTitle")
+        head.addWidget(title)
+        head.addStretch()
+        clear_btn = QPushButton("Limpiar")
+        clear_btn.setObjectName("ghostBtn")
+        clear_btn.setFixedHeight(28)
+        clear_btn.clicked.connect(self.log.clear)
+        head.addWidget(clear_btn)
+        v.addLayout(head)
+
+        self.log = QPlainTextEdit()
+        self.log.setObjectName("logView")
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(5000)
+        self.log.setPlaceholderText("Aquí aparecen descargas, prepare, sync y verify…")
+        mono = QFont("IBM Plex Mono")
+        mono.setPointSize(10)
+        self.log.setFont(mono)
+        self.log.setMinimumHeight(160)
+        v.addWidget(self.log, stretch=1)
+        return frame
+
+    def _intro_motion(self) -> None:
+        """Entrada suave del badge de estado."""
+        effect = QGraphicsOpacityEffect(self.status_badge)
+        self.status_badge.setGraphicsEffect(effect)
+        anim = QPropertyAnimation(effect, b"opacity", self)
+        anim.setDuration(520)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.start()
+        self._pulse = anim
+
+    def _set_status(self, text: str, state: str) -> None:
+        self.status_badge.setText(text)
+        self.status_badge.setProperty("state", state)
+        self.status_badge.style().unpolish(self.status_badge)
+        self.status_badge.style().polish(self.status_badge)
 
     # --- logging / workers -------------------------------------------------
     def append_log(self, text: str) -> None:
@@ -124,19 +222,36 @@ class MainWindow(QMainWindow):
     def _build_device_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
+        v.setContentsMargins(16, 16, 16, 16)
+        v.setSpacing(12)
 
+        v.addWidget(_section_title("Dispositivo"))
+        v.addWidget(
+            _hint(
+                "Conecta el Nano, monta el volumen y confirma libhashab + SysInfoExtended "
+                "antes de sincronizar."
+            )
+        )
+
+        box = QGroupBox("ESTADO")
+        box_l = QVBoxLayout(box)
         self.device_info = QLabel("Buscando iPod…")
         self.device_info.setWordWrap(True)
-        self.device_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        box = QGroupBox("Estado")
-        box_l = QVBoxLayout(box)
+        self.device_info.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.device_info.setStyleSheet(
+            "font-family: 'IBM Plex Mono'; font-size: 12px; line-height: 1.45;"
+        )
         box_l.addWidget(self.device_info)
         v.addWidget(box)
 
         row = QHBoxLayout()
+        row.setSpacing(8)
         btn_refresh = QPushButton("Actualizar")
         btn_refresh.clicked.connect(self.refresh_device)
         btn_repair = QPushButton("Reparar estructura + DB vacía")
+        btn_repair.setObjectName("dangerBtn")
         btn_repair.clicked.connect(self._repair)
         row.addWidget(btn_refresh)
         row.addWidget(btn_repair)
@@ -149,11 +264,27 @@ class MainWindow(QMainWindow):
         st = inspect_device(self.cfg)
         if not st.mounted:
             self.device_info.setText(
-                "No montado.\nConecta el iPod y ábrelo en el gestor de archivos "
+                "No montado.\n"
+                "Conecta el iPod y ábrelo en el gestor de archivos "
                 f"(busca en {self.cfg.get('mount_base')} / "
                 f"{', '.join(self.cfg.get('mount_names', []))})."
             )
+            self._set_status("Sin iPod", "off")
             return
+
+        critical_ok = (
+            st.hashab_ok
+            and st.sysinfo_extended_ok
+            and st.f_folders >= 50
+            and st.itunescdb_ok
+        )
+        if critical_ok:
+            self._set_status(
+                f"Conectado · {st.free_gb:.1f} GB libres", "ok"
+            )
+        else:
+            self._set_status("Conectado · revisar avisos", "warn")
+
         issues = "\n".join(f"• {i}" for i in st.issues) if st.issues else "Ninguno"
         self.device_info.setText(
             f"Montaje: {st.mount_path}\n"
@@ -178,49 +309,53 @@ class MainWindow(QMainWindow):
     def _build_download_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
+        v.setContentsMargins(16, 16, 16, 16)
+        v.setSpacing(12)
+
+        v.addWidget(_section_title("Descargar"))
+        v.addWidget(
+            _hint(
+                "Una búsqueda por línea. Guarda como «Artista - Título.m4a» "
+                "(no el título largo de YouTube)."
+            )
+        )
 
         form = QFormLayout()
+        form.setSpacing(10)
         self.dl_outdir = QLineEdit(
             str(Path(self.cfg["library_dir"]) / "Playlist" / "Nueva")
         )
-        browse = QPushButton("…")
-        browse.setFixedWidth(36)
-        browse.clicked.connect(self._browse_dl_out)
-        out_row = QHBoxLayout()
-        out_row.addWidget(self.dl_outdir)
-        out_row.addWidget(browse)
-        form.addRow("Carpeta destino", out_row)
-
+        form.addRow("Carpeta destino", _path_row(self.dl_outdir, self._browse_dl_out))
         self.dl_bitrate = QLineEdit(self.cfg.get("bitrate", "256k"))
         form.addRow("Bitrate AAC", self.dl_bitrate)
         v.addLayout(form)
 
         self.dl_list = QPlainTextEdit()
         self.dl_list.setPlaceholderText(
-            "Una canción por línea, p.ej.:\n"
             "Bad Bunny - Yonaguni\n"
             "Mora & JHAYCO - 512\n"
+            "Rauw Alejandro - Diluvio"
+        )
+        self.dl_list.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         v.addWidget(self.dl_list, stretch=1)
 
         row = QHBoxLayout()
-        btn_file = QPushButton("Cargar lista (.txt / .xspf)")
+        row.setSpacing(8)
+        btn_file = QPushButton("Cargar lista")
         btn_file.clicked.connect(self._load_list_file)
         btn_dl = QPushButton("Descargar con yt-dlp")
+        btn_dl.setObjectName("primaryBtn")
         btn_dl.clicked.connect(self._download)
         btn_cancel = QPushButton("Cancelar")
+        btn_cancel.setObjectName("dangerBtn")
         btn_cancel.clicked.connect(self._cancel_worker)
         row.addWidget(btn_file)
         row.addWidget(btn_dl)
         row.addWidget(btn_cancel)
         row.addStretch()
         v.addLayout(row)
-        dl_help = QLabel(
-            "Guarda cada pista como 'Artista - Título.m4a' (el texto de la lista), "
-            "no con el título largo de YouTube. Así Preparar empareja bien con Deezer."
-        )
-        dl_help.setWordWrap(True)
-        v.addWidget(dl_help)
         return w
 
     def _browse_dl_out(self) -> None:
@@ -261,31 +396,34 @@ class MainWindow(QMainWindow):
     def _build_prepare_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
+        v.setContentsMargins(16, 16, 16, 16)
+        v.setSpacing(12)
+
+        v.addWidget(_section_title("Preparar"))
+        v.addWidget(
+            _hint(
+                "TuneMyMusic / canciones.txt = título y artista. "
+                "Deezer = álbum, género y portada 240×240. "
+                "Si no hay Deezer, se usa la miniatura embebida recortada."
+            )
+        )
+
         form = QFormLayout()
+        form.setSpacing(10)
         default = str(Path(self.cfg["library_dir"]) / "Playlist")
         self.prep_dir = QLineEdit(default)
-        browse = QPushButton("…")
-        browse.setFixedWidth(36)
-        browse.clicked.connect(lambda: self._browse_into(self.prep_dir))
-        row = QHBoxLayout()
-        row.addWidget(self.prep_dir)
-        row.addWidget(browse)
-        form.addRow("Carpeta M4A", row)
+        form.addRow(
+            "Carpeta M4A",
+            _path_row(self.prep_dir, lambda: self._browse_into(self.prep_dir)),
+        )
         self.prep_force = QCheckBox("Forzar re-descarga de portadas")
         form.addRow("", self.prep_force)
         v.addLayout(form)
 
-        help_l = QLabel(
-            "Fuente de verdad: export/lista 'Artista - Título' (canciones.txt en la carpeta). "
-            "Deezer aporta álbum, albumartist, género y portada JPEG 240×240. Si Deezer no "
-            "tiene el tema (underground), usa la miniatura embebida recortada a 240×240. "
-            "'Verificar carpeta' revisa portadas, duplicados y tags."
-        )
-        help_l.setWordWrap(True)
-        v.addWidget(help_l)
-
         row = QHBoxLayout()
+        row.setSpacing(8)
         btn = QPushButton("Preparar metadatos y portadas")
+        btn.setObjectName("primaryBtn")
         btn.clicked.connect(self._prepare)
         btn_audit = QPushButton("Verificar carpeta")
         btn_audit.clicked.connect(self._audit_library)
@@ -310,7 +448,6 @@ class MainWindow(QMainWindow):
         )
         if path:
             self.sync_dir.setText(path)
-            # Continuidad: la playlist del iPod se llama como la carpeta
             self.sync_playlist.setText(Path(path).name)
 
     def _prepare(self) -> None:
@@ -349,21 +486,26 @@ class MainWindow(QMainWindow):
     def _build_sync_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
+        v.setContentsMargins(16, 16, 16, 16)
+        v.setSpacing(12)
+
+        v.addWidget(_section_title("Sincronizar"))
+        v.addWidget(
+            _hint(
+                "Copia a F00–F49, firma iTunesCDB (hashAB) y escribe sqlite + ArtworkDB. "
+                "Varias playlists seguidas: regenera portadas y evita duplicados. "
+                "«Reemplazar base» borra la biblioteca del iPod."
+            )
+        )
+
         form = QFormLayout()
+        form.setSpacing(10)
         default = str(Path(self.cfg["library_dir"]) / "Playlist")
         self.sync_dir = QLineEdit(default)
-        browse = QPushButton("…")
-        browse.setFixedWidth(36)
-        browse.clicked.connect(self._browse_sync_dir)
-        row = QHBoxLayout()
-        row.addWidget(self.sync_dir)
-        row.addWidget(browse)
-        form.addRow("Carpeta fuente", row)
+        form.addRow("Carpeta fuente", _path_row(self.sync_dir, self._browse_sync_dir))
 
         self.sync_playlist = QLineEdit("")
-        self.sync_playlist.setPlaceholderText(
-            "(vacío = nombre de la carpeta fuente)"
-        )
+        self.sync_playlist.setPlaceholderText("(vacío = nombre de la carpeta fuente)")
         form.addRow("Nombre playlist", self.sync_playlist)
         self.sync_replace = QCheckBox("Reemplazar base de datos (empezar de cero)")
         form.addRow("", self.sync_replace)
@@ -374,22 +516,9 @@ class MainWindow(QMainWindow):
         form.addRow("", self.sync_collabs)
         v.addLayout(form)
 
-        warn = QLabel(
-            "Con 'Colaboraciones bajo cada artista' (default) cada canción aparece "
-            "en la página de todos sus artistas, como en streaming; el álbum real "
-            "queda unificado (un solo YHLQMDLG). La lista global de Canciones puede "
-            "mostrar la colaboración una vez por artista: es el límite del formato "
-            "del Nano. Desmárcala para una sola entrada por canción.\n\n"
-            "Puedes sincronizar varias playlists seguidas (sin 'Reemplazar'): el sync "
-            "regenera todas las portadas y no duplica canciones ya presentes. "
-            "'Reemplazar base' borra la biblioteca del iPod y empieza de cero.\n\n"
-            "Usa libgpod vía sync_ipod (iTunesCDB firmado + sqlite + ArtworkDB). "
-            "No uses Rhythmbox para esta carga."
-        )
-        warn.setWordWrap(True)
-        v.addWidget(warn)
-
         btn = QPushButton("Sincronizar al iPod")
+        btn.setObjectName("primaryBtn")
+        btn.setMinimumHeight(40)
         btn.clicked.connect(self._sync)
         v.addWidget(btn)
         v.addStretch()
@@ -428,7 +557,19 @@ class MainWindow(QMainWindow):
     def _build_verify_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
+        v.setContentsMargins(16, 16, 16, 16)
+        v.setSpacing(12)
+
+        v.addWidget(_section_title("Verificar y expulsar"))
+        v.addWidget(
+            _hint(
+                "iPod: CDB, sqlite, F00–F49, espacio. "
+                "Carpeta local: portadas 240×240, duplicados y tags."
+            )
+        )
+
         form = QFormLayout()
+        form.setSpacing(10)
         self.min_files = QSpinBox()
         self.min_files.setRange(0, 100000)
         self.min_files.setValue(1)
@@ -436,32 +577,28 @@ class MainWindow(QMainWindow):
         self.verify_lib_dir = QLineEdit(
             str(Path(self.cfg["library_dir"]) / "Playlist" / "Be")
         )
-        browse = QPushButton("…")
-        browse.setFixedWidth(36)
-        browse.clicked.connect(lambda: self._browse_into(self.verify_lib_dir))
-        lib_row = QHBoxLayout()
-        lib_row.addWidget(self.verify_lib_dir)
-        lib_row.addWidget(browse)
-        form.addRow("Carpeta local (opcional)", lib_row)
+        form.addRow(
+            "Carpeta local",
+            _path_row(
+                self.verify_lib_dir, lambda: self._browse_into(self.verify_lib_dir)
+            ),
+        )
         v.addLayout(form)
 
-        help_v = QLabel(
-            "Verificar iPod: CDB, sqlite, F00–F49, espacio. "
-            "Verificar carpeta local: portadas Deezer 240×240, duplicados, tags."
-        )
-        help_v.setWordWrap(True)
-        v.addWidget(help_v)
-
         self.verify_out = QPlainTextEdit()
+        self.verify_out.setObjectName("verifyOut")
         self.verify_out.setReadOnly(True)
         v.addWidget(self.verify_out, stretch=1)
 
         row = QHBoxLayout()
+        row.setSpacing(8)
         btn_v = QPushButton("Verificar iPod")
+        btn_v.setObjectName("primaryBtn")
         btn_v.clicked.connect(self._verify)
         btn_lib = QPushButton("Verificar carpeta local")
         btn_lib.clicked.connect(self._verify_library)
         btn_e = QPushButton("Expulsar de forma segura")
+        btn_e.setObjectName("dangerBtn")
         btn_e.clicked.connect(self._eject)
         row.addWidget(btn_v)
         row.addWidget(btn_lib)

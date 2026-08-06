@@ -10,15 +10,24 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
 from ui.main_window import MainWindow
+from ui.theme import load_fonts, stylesheet
 
 
 def main() -> int:
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+    )
     app = QApplication(sys.argv)
-    app.setApplicationName("iPod Nano Loader")
+    app.setApplicationName("Nano Loader")
     app.setOrganizationName("axelmc")
+    app.setStyle("Fusion")
+    load_fonts()
+    app.setStyleSheet(stylesheet())
     win = MainWindow()
     win.show()
     return app.exec()
