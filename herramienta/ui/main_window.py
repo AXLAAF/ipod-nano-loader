@@ -27,9 +27,12 @@ from PySide6.QtWidgets import (
 from core.config import load_config
 from core.detect import inspect_device
 from core.download import load_list_file, parse_song_list
+from core.library_check import format_library_report
 from core.verify import format_report, verify_sync
 from ui.workers import (
     LogWorker,
+    run_audit_library,
+    run_dedupe_library,
     run_download,
     run_eject,
     run_prepare,
@@ -106,7 +109,15 @@ class MainWindow(QMainWindow):
         self.refresh_device()
 
     def _on_ok(self, result) -> None:
-        self.append_log(f"Listo: {result!r}")
+        from core.library_check import LibraryReport
+
+        if isinstance(result, LibraryReport):
+            text = format_library_report(result)
+            if hasattr(self, "verify_out"):
+                self.verify_out.setPlainText(text)
+            self.append_log("Listo: auditoría de carpeta")
+        else:
+            self.append_log(f"Listo: {result!r}")
         self.refresh_device()
 
     # --- Device tab --------------------------------------------------------
@@ -204,6 +215,12 @@ class MainWindow(QMainWindow):
         row.addWidget(btn_cancel)
         row.addStretch()
         v.addLayout(row)
+        dl_help = QLabel(
+            "Guarda cada pista como 'Artista - Título.m4a' (el texto de la lista), "
+            "no con el título largo de YouTube. Así Preparar empareja bien con Deezer."
+        )
+        dl_help.setWordWrap(True)
+        v.addWidget(dl_help)
         return w
 
     def _browse_dl_out(self) -> None:
@@ -259,17 +276,26 @@ class MainWindow(QMainWindow):
         v.addLayout(form)
 
         help_l = QLabel(
-            "Si la carpeta tiene un export de TuneMyMusic (.txt, 'Artista - Título'), "
-            "se usa como fuente de verdad para los tags. La API de iTunes aporta "
-            "álbum y portada oficial 600×600 solo con match confiable; se incrusta "
-            "con atomicparsley. Marca 'Forzar' para reemplazar portadas de YouTube."
+            "Fuente de verdad: export/lista 'Artista - Título'. Deezer aporta álbum, "
+            "albumartist, género y portada JPEG 240×240. Si detecta thumbnail de "
+            "YouTube (p. ej. 1280×720), la reemplaza sola. 'Verificar carpeta' revisa "
+            "portadas, duplicados y tags; 'Quitar duplicados' deja una copia por canción."
         )
         help_l.setWordWrap(True)
         v.addWidget(help_l)
 
+        row = QHBoxLayout()
         btn = QPushButton("Preparar metadatos y portadas")
         btn.clicked.connect(self._prepare)
-        v.addWidget(btn)
+        btn_audit = QPushButton("Verificar carpeta")
+        btn_audit.clicked.connect(self._audit_library)
+        btn_dedupe = QPushButton("Quitar duplicados")
+        btn_dedupe.clicked.connect(self._dedupe_library)
+        row.addWidget(btn)
+        row.addWidget(btn_audit)
+        row.addWidget(btn_dedupe)
+        row.addStretch()
+        v.addLayout(row)
         v.addStretch()
         return w
 
@@ -295,6 +321,30 @@ class MainWindow(QMainWindow):
         self.append_log(f"--- Preparar {folder} ---")
         self._start_worker(run_prepare(folder, self.prep_force.isChecked()))
 
+    def _audit_library(self) -> None:
+        folder = Path(self.prep_dir.text()).expanduser()
+        if not folder.is_dir():
+            QMessageBox.warning(self, "Carpeta", f"No existe: {folder}")
+            return
+        self.append_log(f"--- Verificar carpeta {folder} ---")
+        self._start_worker(run_audit_library(folder))
+
+    def _dedupe_library(self) -> None:
+        folder = Path(self.prep_dir.text()).expanduser()
+        if not folder.is_dir():
+            QMessageBox.warning(self, "Carpeta", f"No existe: {folder}")
+            return
+        ans = QMessageBox.question(
+            self,
+            "Quitar duplicados",
+            f"Se borrarán copias extra del mismo título+artista en:\n{folder}\n\n"
+            "Se conserva la mejor (portada Deezer 240×240 si existe). ¿Continuar?",
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        self.append_log(f"--- Quitar duplicados {folder} ---")
+        self._start_worker(run_dedupe_library(folder))
+
     # --- Sync tab ----------------------------------------------------------
     def _build_sync_tab(self) -> QWidget:
         w = QWidget()
@@ -317,11 +367,21 @@ class MainWindow(QMainWindow):
         form.addRow("Nombre playlist", self.sync_playlist)
         self.sync_replace = QCheckBox("Reemplazar base de datos (empezar de cero)")
         form.addRow("", self.sync_replace)
+        self.sync_collabs = QCheckBox(
+            "Colaboraciones bajo cada artista (como en streaming)"
+        )
+        self.sync_collabs.setChecked(True)
+        form.addRow("", self.sync_collabs)
         v.addLayout(form)
 
         warn = QLabel(
-            "Usa libgpod vía sync_ipod y escribe iTunesDB + iTunesCDB. "
-            "No uses Rhythmbox para esta carga."
+            "Con 'Colaboraciones bajo cada artista' (default) cada canción aparece "
+            "en la página de todos sus artistas, como en streaming; el álbum real "
+            "queda unificado (un solo YHLQMDLG). La lista global de Canciones puede "
+            "mostrar la colaboración una vez por artista: es el límite del formato "
+            "del Nano. Desmárcala para una sola entrada por canción.\n\n"
+            "Usa libgpod vía sync_ipod para escribir iTunesCDB firmado, bases sqlite "
+            "y ArtworkDB/.ithmb. No uses Rhythmbox para esta carga."
         )
         warn.setWordWrap(True)
         v.addWidget(warn)
@@ -353,7 +413,12 @@ class MainWindow(QMainWindow):
             return
         self.append_log(f"--- Sync {source} → {st.mount_path} ---")
         self._start_worker(
-            run_sync(source, self.sync_playlist.text().strip(), self.sync_replace.isChecked())
+            run_sync(
+                source,
+                self.sync_playlist.text().strip(),
+                self.sync_replace.isChecked(),
+                collabs="artists" if self.sync_collabs.isChecked() else "none",
+            )
         )
 
     # --- Verify / eject ----------------------------------------------------
@@ -364,19 +429,39 @@ class MainWindow(QMainWindow):
         self.min_files = QSpinBox()
         self.min_files.setRange(0, 100000)
         self.min_files.setValue(1)
-        form.addRow("Mínimo archivos esperados", self.min_files)
+        form.addRow("Mínimo archivos en iPod", self.min_files)
+        self.verify_lib_dir = QLineEdit(
+            str(Path(self.cfg["library_dir"]) / "Playlist" / "Be")
+        )
+        browse = QPushButton("…")
+        browse.setFixedWidth(36)
+        browse.clicked.connect(lambda: self._browse_into(self.verify_lib_dir))
+        lib_row = QHBoxLayout()
+        lib_row.addWidget(self.verify_lib_dir)
+        lib_row.addWidget(browse)
+        form.addRow("Carpeta local (opcional)", lib_row)
         v.addLayout(form)
+
+        help_v = QLabel(
+            "Verificar iPod: CDB, sqlite, F00–F49, espacio. "
+            "Verificar carpeta local: portadas Deezer 240×240, duplicados, tags."
+        )
+        help_v.setWordWrap(True)
+        v.addWidget(help_v)
 
         self.verify_out = QPlainTextEdit()
         self.verify_out.setReadOnly(True)
         v.addWidget(self.verify_out, stretch=1)
 
         row = QHBoxLayout()
-        btn_v = QPushButton("Verificar")
+        btn_v = QPushButton("Verificar iPod")
         btn_v.clicked.connect(self._verify)
+        btn_lib = QPushButton("Verificar carpeta local")
+        btn_lib.clicked.connect(self._verify_library)
         btn_e = QPushButton("Expulsar de forma segura")
         btn_e.clicked.connect(self._eject)
         row.addWidget(btn_v)
+        row.addWidget(btn_lib)
         row.addWidget(btn_e)
         row.addStretch()
         v.addLayout(row)
@@ -386,8 +471,16 @@ class MainWindow(QMainWindow):
         report = verify_sync(min_files=self.min_files.value(), cfg=self.cfg)
         text = format_report(report)
         self.verify_out.setPlainText(text)
-        self.append_log("--- Verificar ---\n" + text)
+        self.append_log("--- Verificar iPod ---\n" + text)
         self.refresh_device()
+
+    def _verify_library(self) -> None:
+        folder = Path(self.verify_lib_dir.text()).expanduser()
+        if not folder.is_dir():
+            QMessageBox.warning(self, "Carpeta", f"No existe: {folder}")
+            return
+        self.append_log(f"--- Verificar carpeta {folder} ---")
+        self._start_worker(run_audit_library(folder))
 
     def _eject(self) -> None:
         report = verify_sync(min_files=self.min_files.value(), cfg=self.cfg)

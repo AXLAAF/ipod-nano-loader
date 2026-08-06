@@ -1,13 +1,17 @@
 /*
  * sync_ipod — Copia audio al iPod Nano 6G y escribe la DB con libgpod.
  *
- * El Nano 6G requiere HashInfo (extraído de una DB firmada por iTunes) para
- * poder generar checksums hash72 / sqlite .cbk. Sin ese archivo, itdb_write
- * falla con "Unsupported checksum type".
+ * El Nano 6G exige iTunesCDB firmado con hashAB (libhashab.so en
+ * /usr/lib/libgpod/) y SysInfoExtended real (plist USB). itdb_write() genera
+ * CDB + sqlite en iTunes Library.itlp/ + ArtworkDB. HashInfo es opcional si
+ * libhashab está instalado. NUNCA usar itdb_write_file para el CDB.
  *
  * Uso:
  *   sync_ipod --mount PATH --source DIR [opciones]
+ *   sync_ipod --mount PATH --manifest FILE [opciones]
  *   sync_ipod --mount PATH --init-only [--replace]
+ *
+ * Docs: Docs/04-Arquitectura-iPod.md, Docs/05-Arquitectura-herramienta.md
  */
 
 #include <gpod/itdb.h>
@@ -27,21 +31,28 @@ typedef struct {
     gchar *model;
     gchar *firewire_guid;
     gchar *serial;
+    gchar *collabs;
     gboolean replace;
     gboolean init_only;
 } Options;
+
+/* --collabs artists: añade alias por colaborador (ver add_artist_alias). */
+static gboolean alias_collabs = TRUE;
 
 static void print_usage(void) {
     fprintf(stderr,
             "Uso: sync_ipod --mount PATH [--source DIR] [opciones]\n"
             "  --mount PATH           Punto de montaje del iPod\n"
             "  --source DIR           Carpeta con archivos .m4a/.mp3\n"
-            "  --manifest FILE        TSV: path\\ttitle\\tartist\\talbum\\tgenre\\tms\\ttrack_nr\\tartwork\n"
+            "  --manifest FILE        TSV: path\\ttitle\\tartists\\talbum\\talbumartist\\tgenre\\tms\\ttrack_nr\\tartwork\n"
+            "                         (artists = nombres unidos con '|'; p.ej. Bad Bunny|JHAYCO)\n"
             "  --playlist-name NAME   Playlist personalizada (default: Playlist)\n"
             "  --device-name NAME     Nombre MPL / dispositivo (default: IPOD)\n"
             "  --model STR            ModelNumStr (default: MC525)\n"
             "  --firewire-guid HEX    FirewireGuid (default: 0x000a270020d94f8b)\n"
             "  --serial STR           SerialNum\n"
+            "  --collabs MODE         artists = colaboración bajo cada artista (default)\n"
+            "                         none    = solo el artista principal\n"
             "  --replace              Ignora DB existente y crea una limpia\n"
             "  --init-only            Solo crea/reescribe DB vacía (sin copiar)\n");
 }
@@ -55,6 +66,7 @@ static gboolean parse_args(int argc, char **argv, Options *opt, GError **error) 
     opt->model = g_strdup("MC525");
     opt->firewire_guid = g_strdup("0x000a270020d94f8b");
     opt->serial = g_strdup("000A270020D94F8B");
+    opt->collabs = g_strdup("artists");
     opt->replace = FALSE;
     opt->init_only = FALSE;
 
@@ -83,6 +95,9 @@ static gboolean parse_args(int argc, char **argv, Options *opt, GError **error) 
         } else if (g_strcmp0(argv[i], "--serial") == 0 && i + 1 < argc) {
             g_free(opt->serial);
             opt->serial = g_strdup(argv[++i]);
+        } else if (g_strcmp0(argv[i], "--collabs") == 0 && i + 1 < argc) {
+            g_free(opt->collabs);
+            opt->collabs = g_strdup(argv[++i]);
         } else if (g_strcmp0(argv[i], "--replace") == 0) {
             opt->replace = TRUE;
         } else if (g_strcmp0(argv[i], "--init-only") == 0) {
@@ -118,6 +133,7 @@ static void free_options(Options *opt) {
     g_free(opt->model);
     g_free(opt->firewire_guid);
     g_free(opt->serial);
+    g_free(opt->collabs);
 }
 
 static void ensure_music_folders(const char *mount) {
@@ -205,11 +221,99 @@ static void guess_from_filename(const char *path, gchar **title, gchar **artist)
     g_free(base);
 }
 
+/* Parte "Bad Bunny|JHAYCO" (manifest) o "A, B & C" (filename). No parte " Y ". */
+static gchar **split_artists(const char *artists, guint *out_n) {
+    if (!artists || !*artists) {
+        *out_n = 0;
+        return NULL;
+    }
+
+    GPtrArray *list = g_ptr_array_new_with_free_func(g_free);
+    gchar *work = g_strdup(artists);
+    /* Unifica separadores a '|' sin romper "Jowell Y Randy". */
+    for (gchar *p = work; *p; p++) {
+        if (*p == '|') {
+            continue;
+        }
+        if (*p == ',') {
+            *p = '|';
+            continue;
+        }
+        if (*p == '&' && (p == work || g_ascii_isspace(p[-1])) &&
+            g_ascii_isspace(p[1])) {
+            *p = '|';
+        }
+    }
+
+    gchar **parts = g_strsplit(work, "|", -1);
+    g_free(work);
+    for (gchar **p = parts; *p; p++) {
+        g_strstrip(*p);
+        if (!**p) {
+            continue;
+        }
+        gboolean dup = FALSE;
+        for (guint i = 0; i < list->len; i++) {
+            if (g_ascii_strcasecmp((const char *)list->pdata[i], *p) == 0) {
+                dup = TRUE;
+                break;
+            }
+        }
+        if (!dup) {
+            g_ptr_array_add(list, g_strdup(*p));
+        }
+    }
+    g_strfreev(parts);
+
+    *out_n = list->len;
+    if (list->len == 0) {
+        g_ptr_array_free(list, TRUE);
+        return NULL;
+    }
+    g_ptr_array_add(list, NULL);
+    return (gchar **)g_ptr_array_free(list, FALSE);
+}
+
+/* Misma pista en disco, otro artista: aparece en Artists sin re-copiar el archivo.
+ * Sin álbum ni número de pista: así el álbum real no lista la canción una vez
+ * por colaborador. Solo va al MPL, no a la playlist custom. */
+static void add_artist_alias(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
+                             Itdb_Track *primary, const char *artist,
+                             const char *artwork) {
+    Itdb_Track *track = itdb_track_new();
+    itdb_track_add(db, track, -1);
+
+    track->title = g_strdup(primary->title ? primary->title : "");
+    track->artist = g_strdup(artist);
+    if (primary->genre) {
+        track->genre = g_strdup(primary->genre);
+    }
+    track->tracklen = primary->tracklen;
+    track->mediatype = primary->mediatype;
+    track->size = primary->size;
+    if (primary->filetype) {
+        track->filetype = g_strdup(primary->filetype);
+    }
+    if (primary->ipod_path) {
+        track->ipod_path = g_strdup(primary->ipod_path);
+    }
+    track->transferred = TRUE;
+
+    if (artwork && *artwork && g_file_test(artwork, G_FILE_TEST_IS_REGULAR)) {
+        itdb_track_set_thumbnails(track, artwork);
+    }
+
+    itdb_playlist_add_track(mpl, track, -1);
+    fprintf(stdout, "ALIAS %s | %s\n", artist,
+            track->title ? track->title : "?");
+    fflush(stdout);
+}
+
 static gboolean add_one_track(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
                               Itdb_Playlist *playlist, const char *path,
-                              const char *title, const char *artist,
-                              const char *album, const char *genre,
-                              gint tracklen_ms, gint track_nr,
+                              const char *title, const char *artists,
+                              const char *album, const char *albumartist,
+                              const char *genre, gint tracklen_ms, gint track_nr,
                               const char *artwork) {
     Itdb_Track *track = itdb_track_new();
     itdb_track_add(db, track, -1);
@@ -219,17 +323,29 @@ static gboolean add_one_track(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
     if (!title || !*title) {
         guess_from_filename(path, &g_title, &g_artist);
         title = g_title;
-        if (!artist || !*artist) {
-            artist = g_artist;
+        if (!artists || !*artists) {
+            artists = g_artist;
         }
     }
 
+    guint n_artists = 0;
+    gchar **artist_list = split_artists(artists, &n_artists);
+    const char *primary_artist =
+        (n_artists > 0 && artist_list[0] && *artist_list[0]) ? artist_list[0]
+                                                             : artists;
+
     track->title = g_strdup(title ? title : "");
-    if (artist && *artist) {
-        track->artist = g_strdup(artist);
+    if (primary_artist && *primary_artist) {
+        track->artist = g_strdup(primary_artist);
     }
     if (album && *album) {
         track->album = g_strdup(album);
+    }
+    if (albumartist && *albumartist) {
+        track->albumartist = g_strdup(albumartist);
+    } else if (primary_artist && *primary_artist) {
+        /* Sin albumartist el Nano parte el mismo álbum por cada crédito distinto. */
+        track->albumartist = g_strdup(primary_artist);
     }
     if (genre && *genre) {
         track->genre = g_strdup(genre);
@@ -258,6 +374,16 @@ static gboolean add_one_track(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
         fprintf(stdout, "COPIED %s | %s — %s\n", path,
                 track->artist ? track->artist : "?", track->title);
         fflush(stdout);
+
+        /* Colaboraciones: misma pista bajo cada artista restante. */
+        if (alias_collabs) {
+            for (guint i = 1; i < n_artists; i++) {
+                if (artist_list[i] && *artist_list[i]) {
+                    add_artist_alias(db, mpl, track, artist_list[i], artwork);
+                }
+            }
+        }
+        g_strfreev(artist_list);
         return TRUE;
     }
     fprintf(stderr, "FAIL %s: %s\n", path,
@@ -265,6 +391,7 @@ static gboolean add_one_track(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
     if (cp_err) {
         g_error_free(cp_err);
     }
+    g_strfreev(artist_list);
     itdb_track_remove(track);
     return FALSE;
 }
@@ -289,18 +416,20 @@ static int copy_from_manifest(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
         if (!**l) {
             continue;
         }
-        gchar **f = g_strsplit(*l, "\t", 8);
+        /* 9 columnas: path title artists album albumartist genre ms nr artwork */
+        gchar **f = g_strsplit(*l, "\t", 9);
         guint n = g_strv_length(f);
         if (n >= 1 && f[0][0]) {
             const char *title = n > 1 ? f[1] : NULL;
-            const char *artist = n > 2 ? f[2] : NULL;
+            const char *artists = n > 2 ? f[2] : NULL;
             const char *album = n > 3 ? f[3] : NULL;
-            const char *genre = n > 4 ? f[4] : NULL;
-            gint ms = n > 5 ? atoi(f[5]) : 0;
-            gint nr = n > 6 ? atoi(f[6]) : 0;
-            const char *artwork = n > 7 ? f[7] : NULL;
-            if (add_one_track(db, mpl, playlist, f[0], title, artist, album,
-                              genre, ms, nr, artwork)) {
+            const char *albumartist = n > 4 ? f[4] : NULL;
+            const char *genre = n > 5 ? f[5] : NULL;
+            gint ms = n > 6 ? atoi(f[6]) : 0;
+            gint nr = n > 7 ? atoi(f[7]) : 0;
+            const char *artwork = n > 8 ? f[8] : NULL;
+            if (add_one_track(db, mpl, playlist, f[0], title, artists, album,
+                              albumartist, genre, ms, nr, artwork)) {
                 ok++;
             } else {
                 fail++;
@@ -332,7 +461,7 @@ static int copy_tracks(Itdb_iTunesDB *db, Itdb_Playlist *mpl, Itdb_Playlist *pla
         }
         gchar *full_path = g_build_filename(source_dir, filename, NULL);
         if (add_one_track(db, mpl, playlist, full_path, NULL, NULL, NULL, NULL,
-                          0, 0, NULL)) {
+                          NULL, 0, 0, NULL)) {
             ok++;
         } else {
             fail++;
@@ -399,6 +528,8 @@ int main(int argc, char **argv) {
         free_options(&opt);
         return 2;
     }
+
+    alias_collabs = g_strcmp0(opt.collabs, "none") != 0;
 
     if (access(opt.mount, W_OK) != 0) {
         fprintf(stderr, "ERROR: mount no escribible: %s\n", opt.mount);

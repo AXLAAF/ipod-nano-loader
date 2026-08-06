@@ -54,12 +54,38 @@ def run_prepare(folder: Path, force: bool):
     return job
 
 
-def run_sync(source: Path, playlist: str, replace: bool):
+def run_audit_library(folder: Path):
+    from core.library_check import audit_folder
+
+    def job(log, cancel_check):
+        _ = cancel_check
+        return audit_folder(folder, log=log)
+
+    return job
+
+
+def run_dedupe_library(folder: Path):
+    from core.library_check import dedupe_folder
+
+    def job(log, cancel_check):
+        _ = cancel_check
+        return dedupe_folder(folder, log=log)
+
+    return job
+
+
+def run_sync(source: Path, playlist: str, replace: bool, collabs: str = "artists"):
     from core.sync import sync_folder
 
     def job(log, cancel_check):
         _ = cancel_check
-        return sync_folder(source, playlist_name=playlist, replace=replace, log=log)
+        return sync_folder(
+            source,
+            playlist_name=playlist,
+            replace=replace,
+            log=log,
+            collabs=collabs,
+        )
 
     return job
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -37,6 +38,50 @@ def load_list_file(path: Path) -> list[str]:
     return parse_song_list(text)
 
 
+def safe_filename(query: str, max_len: int = 160) -> str:
+    """Nombre de archivo limpio a partir de 'Artista - Título'."""
+    name = query.strip()
+    name = re.sub(r'[<>:"/\\|?*]', "", name)
+    name = re.sub(r"\s+", " ", name).strip(" .")
+    if len(name) > max_len:
+        name = name[:max_len].rstrip(" .")
+    return name or "track"
+
+
+def _unique_path(dest: Path) -> Path:
+    if not dest.exists():
+        return dest
+    stem, suffix = dest.stem, dest.suffix
+    n = 2
+    while True:
+        candidate = dest.with_name(f"{stem} ({n}){suffix}")
+        if not candidate.exists():
+            return candidate
+        n += 1
+
+
+def _newest_m4a(folder: Path, since: float) -> Path | None:
+    newest: Path | None = None
+    newest_mtime = since - 0.001
+    for path in folder.glob("*.m4a"):
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if mtime >= newest_mtime:
+            newest = path
+            newest_mtime = mtime
+    for path in folder.glob("*.M4A"):
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if mtime >= newest_mtime:
+            newest = path
+            newest_mtime = mtime
+    return newest
+
+
 def download_songs(
     queries: Iterable[str],
     output_dir: Path,
@@ -50,21 +95,38 @@ def download_songs(
 
     ok = 0
     fail = 0
+    skipped = 0
     for query in queries:
         if cancel_check and cancel_check():
             if log:
                 log("Descarga cancelada")
             break
+
+        target = output_dir / f"{safe_filename(query)}.m4a"
+        if target.is_file() and target.stat().st_size > 50_000:
+            skipped += 1
+            ok += 1
+            if log:
+                log(f"YA EXISTE: {target.name}")
+            continue
+
         if log:
             log(f"Buscando: {query}")
 
-        outtmpl = str(output_dir / "%(title)s.%(ext)s")
+        # Plantilla temporal: luego renombramos con el query (Artista - Título),
+        # no con el título basura de YouTube.
+        stamp = int(time.time() * 1000) % 10_000_000
+        outtmpl = str(output_dir / f".dl_{stamp}_%(id)s.%(ext)s")
+        before = time.time()
+        # Formatos flexibles: evita "Requested format is not available".
         cmd = [
             "yt-dlp",
             "--extractor-args",
-            "youtube:player_client=mweb",
+            "youtube:player_client=mweb,android,web",
             "--default-search",
             "ytsearch1",
+            "-f",
+            "bestaudio/best",
             "-x",
             "--audio-format",
             "m4a",
@@ -73,19 +135,39 @@ def download_songs(
             "--embed-thumbnail",
             "--embed-metadata",
             "--no-playlist",
+            "--print",
+            "after_move:filepath",
             "-o",
             outtmpl,
             query,
         ]
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode == 0:
+            downloaded: Path | None = None
+            for line in reversed((result.stdout or "").splitlines()):
+                line = line.strip()
+                if line and Path(line).is_file():
+                    downloaded = Path(line)
+                    break
+            if downloaded is None:
+                downloaded = _newest_m4a(output_dir, before)
+
+            if downloaded and downloaded.is_file():
+                final = _unique_path(target) if target.exists() else target
+                if downloaded.resolve() != final.resolve():
+                    downloaded.rename(final)
+                if log:
+                    log(f"OK: {query} → {final.name}")
+            else:
+                if log:
+                    log(f"OK: {query} (sin renombrar: no se halló el M4A)")
             ok += 1
-            if log:
-                log(f"OK: {query}")
         else:
             fail += 1
             err = (result.stderr or result.stdout or "").strip().splitlines()
             msg = err[-1] if err else "error desconocido"
             if log:
                 log(f"FAIL: {query} → {msg}")
+    if log and skipped:
+        log(f"Omitidas (ya existían): {skipped}")
     return ok, fail

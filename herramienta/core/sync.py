@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -19,6 +22,7 @@ from .detect import (
     refresh_sysinfo_extended,
     write_sysinfo,
 )
+from .prepare import split_artists
 
 LogFn = Callable[[str], None]
 
@@ -28,9 +32,10 @@ AUDIO_GLOBS = ("*.m4a", "*.M4A", "*.mp3", "*.MP3", "*.aac", "*.AAC")
 def build_manifest(
     source: Path, log: LogFn | None = None
 ) -> tuple[Path | None, Path | None]:
-    """TSV path/title/artist/album/genre/ms/track_nr/artwork con ffprobe+ffmpeg.
+    """TSV path/title/artists/album/albumartist/genre/ms/track_nr/artwork.
 
-    Devuelve (manifest, carpeta_temporal_de_portadas); ambos hay que borrarlos.
+    `artists` va como nombres unidos con '|' (Bad Bunny|JHAYCO) para que
+    sync_ipod indexe la pista bajo cada artista sin crear 'A & B' en Artists.
     """
     files: list[Path] = []
     for pattern in AUDIO_GLOBS:
@@ -43,9 +48,9 @@ def build_manifest(
         return (s or "").replace("\t", " ").replace("\n", " ").strip()
 
     art_dir = Path(tempfile.mkdtemp(prefix="ipod_art_"))
-    rows = []
-    covers = 0
-    for i, path in enumerate(files, 1):
+
+    def probe_one(item: tuple[int, Path]) -> tuple[str, bool]:
+        i, path = item
         result = subprocess.run(
             ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", str(path)],
             capture_output=True,
@@ -69,26 +74,39 @@ def build_manifest(
             ],
             capture_output=True,
         )
-        if art_path.is_file() and art_path.stat().st_size > 0:
-            covers += 1
-            art = str(art_path)
-        else:
-            art = ""
+        has_cover = art_path.is_file() and art_path.stat().st_size > 0
+        art = str(art_path) if has_cover else ""
 
-        rows.append(
-            "\t".join(
-                [
-                    str(path),
-                    clean(tags.get("title")),
-                    clean(tags.get("artist")),
-                    clean(tags.get("album")),
-                    clean(tags.get("genre")),
-                    str(ms),
-                    str(i),
-                    art,
-                ]
-            )
+        raw_artist = clean(tags.get("artist"))
+        artists = split_artists(raw_artist)
+        artist_col = "|".join(artists) if artists else raw_artist
+        albumartist = clean(
+            tags.get("album_artist") or tags.get("albumartist") or ""
         )
+        if not albumartist and artists:
+            albumartist = artists[0]
+
+        row = "\t".join(
+            [
+                str(path),
+                clean(tags.get("title")),
+                artist_col,
+                clean(tags.get("album")),
+                albumartist,
+                clean(tags.get("genre")),
+                str(ms),
+                str(i),
+                art,
+            ]
+        )
+        return row, has_cover
+
+    # ffprobe/ffmpeg por pista son procesos independientes: se lanzan en paralelo.
+    workers = min(8, os.cpu_count() or 4)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(probe_one, enumerate(files, 1)))
+    rows = [row for row, _ in results]
+    covers = sum(1 for _, has_cover in results if has_cover)
     tmp = tempfile.NamedTemporaryFile(
         "w", suffix=".tsv", delete=False, encoding="utf-8"
     )
@@ -99,13 +117,94 @@ def build_manifest(
     return Path(tmp.name), art_dir
 
 
+def prune_orphans(mount: Path, log: LogFn | None = None) -> tuple[int, int]:
+    """Borra los M4A de Music/F* que ya no referencia Locations.itdb.
+
+    Cada sync con --replace deja los archivos del sync anterior en el disco:
+    la base nueva no los conoce y ocupan espacio para siempre.
+    """
+    music = mount / "iPod_Control" / "Music"
+    locations = (
+        mount / "iPod_Control" / "iTunes" / "iTunes Library.itlp" / "Locations.itdb"
+    )
+    if not locations.is_file() or not music.is_dir():
+        return 0, 0
+
+    try:
+        con = sqlite3.connect(f"file:{locations}?mode=ro", uri=True)
+        with con:
+            keep = {music / row[0] for row in con.execute("SELECT location FROM location")}
+        con.close()
+    except sqlite3.Error as exc:
+        if log:
+            log(f"No se pudo leer Locations.itdb ({exc}); no se limpian huérfanos")
+        return 0, 0
+
+    if not keep:
+        return 0, 0
+
+    removed = 0
+    freed = 0
+    for path in music.glob("F*/*"):
+        if path.is_file() and path not in keep:
+            freed += path.stat().st_size
+            path.unlink(missing_ok=True)
+            removed += 1
+    if log and removed:
+        log(f"Limpieza: {removed} archivos huérfanos borrados ({freed / 1024 / 1024:.1f} MB)")
+    return removed, freed
+
+
+COLLABS_ALBUM_LABEL = "Colaboraciones"
+
+
+def relabel_unknown_album(mount: Path, log: LogFn | None = None) -> None:
+    """Renombra el 'Unknown Album' que agrupa los alias de colaboración.
+
+    Los alias van sin álbum para no duplicar el álbum real; libgpod los junta
+    en un 'Unknown Album'. Library.itdb no lleva checksum (.cbk solo existe
+    para Locations.itdb), así que se puede editar tras itdb_write.
+    """
+    library = (
+        mount / "iPod_Control" / "iTunes" / "iTunes Library.itlp" / "Library.itdb"
+    )
+    if not library.is_file():
+        return
+    try:
+        con = sqlite3.connect(str(library))
+        with con:
+            rows = con.execute(
+                "UPDATE album SET name = ?, sort_name = ? WHERE name = 'Unknown Album'",
+                (COLLABS_ALBUM_LABEL, COLLABS_ALBUM_LABEL),
+            ).rowcount
+            if rows:
+                con.execute(
+                    "UPDATE item SET album = ? "
+                    "WHERE album_pid IN (SELECT pid FROM album WHERE name = ?)",
+                    (COLLABS_ALBUM_LABEL, COLLABS_ALBUM_LABEL),
+                )
+        con.close()
+        if rows and log:
+            log(f"Álbum de alias renombrado a '{COLLABS_ALBUM_LABEL}'")
+    except sqlite3.Error as exc:
+        if log:
+            log(f"No se pudo renombrar Unknown Album: {exc}")
+
+
 def sync_folder(
     source: Path,
     playlist_name: str | None = None,
     replace: bool = False,
     cfg: dict | None = None,
     log: LogFn | None = None,
+    collabs: str = "artists",
 ) -> int:
+    """`collabs='artists'` (default) indexa cada colaboración bajo todos sus
+    artistas, como los servicios de streaming. El alias va sin álbum, así el
+    álbum real no repite la canción; Canciones/Géneros sí la listan una vez
+    por colaborador (límite del formato del Nano). `collabs='none'` = una
+    entrada por canción, solo el artista principal.
+    """
     cfg = cfg or load_config()
     mount = find_mount(cfg)
     if not mount:
@@ -143,6 +242,8 @@ def sync_folder(
         cfg["firewire_guid"],
         "--serial",
         cfg["serial"],
+        "--collabs",
+        collabs,
     ]
     if manifest:
         cmd += ["--manifest", str(manifest)]
@@ -175,4 +276,8 @@ def sync_folder(
 
     if returncode != 0:
         raise RuntimeError(f"sync_ipod terminó con código {returncode}")
+
+    prune_orphans(mount, log=log)
+    if collabs == "artists":
+        relabel_unknown_album(mount, log=log)
     return returncode
