@@ -1,4 +1,4 @@
-"""Tema visual del iPod Nano Loader — chassis plata + teal."""
+"""Tema visual estilo Cursor IDE — dark chrome, tipografía contenida."""
 
 from __future__ import annotations
 
@@ -8,23 +8,31 @@ from PySide6.QtGui import QFontDatabase
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 
-# Dirección visual:
-# fondo plata fría, tinta graphite, acento teal (eco nano), log en carbón.
+# Paleta cercana al chrome de Cursor: carbón, bordes suaves, acento azul.
 COLORS = {
-    "bg0": "#eef2f4",
-    "bg1": "#e3eaee",
-    "surface": "#f7f9fa",
-    "ink": "#152024",
-    "muted": "#5c6b73",
-    "line": "#c5d0d6",
-    "teal": "#0f766e",
-    "teal_hi": "#14b8a6",
-    "teal_deep": "#115e59",
-    "danger": "#b42318",
-    "warn": "#b54708",
-    "ok": "#067647",
-    "log_bg": "#12181b",
-    "log_fg": "#d7e2e6",
+    "bg": "#141414",
+    "bg_elev": "#181818",
+    "sidebar": "#141414",
+    "panel": "#1e1e1e",
+    "panel_hi": "#252525",
+    "input": "#1a1a1a",
+    "border": "#2b2b2b",
+    "border_hi": "#3a3a3a",
+    "ink": "#e4e4e4",
+    "muted": "#8b8b8b",
+    "dim": "#5c5c5c",
+    "accent": "#4d9fff",
+    "accent_dim": "#2a5f99",
+    "accent_soft": "rgba(77, 159, 255, 0.14)",
+    "ok": "#3dd68c",
+    "ok_soft": "rgba(61, 214, 140, 0.12)",
+    "warn": "#f0b429",
+    "warn_soft": "rgba(240, 180, 41, 0.12)",
+    "danger": "#f07178",
+    "danger_soft": "rgba(240, 113, 120, 0.12)",
+    "log_bg": "#0f0f0f",
+    "log_fg": "#c8c8c8",
+    "selection": "#264f78",
 }
 
 
@@ -32,8 +40,6 @@ def load_fonts() -> list[str]:
     """Registra tipografías locales. Devuelve familias cargadas."""
     loaded: list[str] = []
     for name in (
-        "Syne-Bold.ttf",
-        "Syne-ExtraBold.ttf",
         "Sora-Regular.ttf",
         "Sora-SemiBold.ttf",
         "Sora-Bold.ttf",
@@ -56,12 +62,7 @@ def stylesheet() -> str:
     }}
 
     QMainWindow, QWidget#root {{
-        background: qlineargradient(
-            x1:0, y1:0, x2:1, y2:1,
-            stop:0 {c['bg0']},
-            stop:0.55 {c['bg1']},
-            stop:1 #d9e5e2
-        );
+        background: {c['bg']};
         color: {c['ink']};
         font-family: "Sora";
         font-size: 13px;
@@ -73,25 +74,24 @@ def stylesheet() -> str:
     }}
 
     QLabel#brandMark {{
-        font-family: "Syne";
-        font-size: 34px;
-        font-weight: 800;
-        letter-spacing: 1px;
+        font-family: "Sora";
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.2px;
         color: {c['ink']};
-        padding: 0;
     }}
 
     QLabel#brandSub {{
         font-family: "Sora";
-        font-size: 12.5px;
+        font-size: 11px;
         color: {c['muted']};
-        padding-top: 2px;
+        padding-top: 1px;
     }}
 
     QLabel#sectionTitle {{
-        font-family: "Syne";
-        font-size: 18px;
-        font-weight: 700;
+        font-family: "Sora";
+        font-size: 15px;
+        font-weight: 600;
         color: {c['ink']};
         padding-bottom: 2px;
     }}
@@ -99,109 +99,107 @@ def stylesheet() -> str:
     QLabel#sectionHint, QLabel.help {{
         color: {c['muted']};
         font-size: 12px;
-        line-height: 1.35;
     }}
 
     QLabel#statusBadge {{
         font-family: "Sora";
-        font-size: 12px;
-        font-weight: 600;
-        padding: 8px 14px;
-        border-radius: 8px;
-        background: rgba(21, 32, 36, 0.06);
+        font-size: 11px;
+        font-weight: 500;
+        padding: 5px 10px;
+        border-radius: 4px;
+        background: {c['panel_hi']};
         color: {c['muted']};
-        border: 1px solid {c['line']};
+        border: 1px solid {c['border']};
     }}
 
     QLabel#statusBadge[state="ok"] {{
-        background: rgba(15, 118, 110, 0.12);
-        color: {c['teal_deep']};
-        border: 1px solid rgba(15, 118, 110, 0.35);
+        background: {c['ok_soft']};
+        color: {c['ok']};
+        border: 1px solid rgba(61, 214, 140, 0.28);
     }}
 
     QLabel#statusBadge[state="warn"] {{
-        background: rgba(180, 71, 8, 0.10);
+        background: {c['warn_soft']};
         color: {c['warn']};
-        border: 1px solid rgba(180, 71, 8, 0.30);
+        border: 1px solid rgba(240, 180, 41, 0.28);
     }}
 
     QLabel#statusBadge[state="off"] {{
-        background: rgba(21, 32, 36, 0.05);
+        background: {c['panel_hi']};
         color: {c['muted']};
-        border: 1px solid {c['line']};
+        border: 1px solid {c['border']};
     }}
 
-    QFrame#headerBar {{
-        background: transparent;
+    QFrame#titleBar {{
+        background: {c['bg_elev']};
+        border: none;
+        border-bottom: 1px solid {c['border']};
+    }}
+
+    QFrame#activityBar {{
+        background: {c['sidebar']};
+        border: none;
+        border-right: 1px solid {c['border']};
+    }}
+
+    QFrame#contentPane {{
+        background: {c['panel']};
         border: none;
     }}
 
-    QFrame#panel {{
-        background: rgba(247, 249, 250, 0.78);
-        border: 1px solid {c['line']};
-        border-radius: 14px;
-    }}
-
-    QFrame#consoleFrame {{
+    QFrame#terminalFrame {{
         background: {c['log_bg']};
-        border: 1px solid #0b1012;
-        border-radius: 14px;
+        border: none;
+        border-top: 1px solid {c['border']};
     }}
 
     QLabel#consoleTitle {{
         font-family: "Sora";
         font-size: 11px;
         font-weight: 600;
-        letter-spacing: 1.4px;
-        color: #8aa0a8;
-        padding: 10px 14px 0 14px;
-    }}
-
-    QTabWidget::pane {{
-        border: 1px solid {c['line']};
-        border-radius: 14px;
-        background: rgba(247, 249, 250, 0.82);
-        top: -1px;
-        padding: 8px;
-    }}
-
-    QTabBar::tab {{
-        background: transparent;
+        letter-spacing: 0.6px;
         color: {c['muted']};
-        padding: 10px 16px;
-        margin-right: 4px;
-        border: 1px solid transparent;
-        border-top-left-radius: 10px;
-        border-top-right-radius: 10px;
+        padding: 0;
+    }}
+
+    QPushButton#navBtn {{
+        background: transparent;
+        color: {c['dim']};
+        border: none;
+        border-radius: 0;
+        border-left: 2px solid transparent;
+        padding: 10px 4px;
         font-family: "Sora";
-        font-size: 12.5px;
+        font-size: 10px;
         font-weight: 600;
+        letter-spacing: 0.2px;
+        text-align: center;
     }}
 
-    QTabBar::tab:selected {{
-        color: {c['teal_deep']};
-        background: rgba(247, 249, 250, 0.95);
-        border: 1px solid {c['line']};
-        border-bottom-color: rgba(247, 249, 250, 0.95);
-    }}
-
-    QTabBar::tab:hover:!selected {{
+    QPushButton#navBtn:hover {{
         color: {c['ink']};
-        background: rgba(21, 32, 36, 0.04);
+        background: rgba(255, 255, 255, 0.04);
+    }}
+
+    QPushButton#navBtn:checked {{
+        color: {c['ink']};
+        background: rgba(255, 255, 255, 0.06);
+        border-left: 2px solid {c['accent']};
     }}
 
     QLineEdit, QSpinBox, QPlainTextEdit {{
-        background: {c['surface']};
-        border: 1px solid {c['line']};
-        border-radius: 10px;
-        padding: 8px 10px;
-        selection-background-color: {c['teal']};
-        selection-color: white;
+        background: {c['input']};
+        border: 1px solid {c['border']};
+        border-radius: 4px;
+        padding: 7px 9px;
+        color: {c['ink']};
+        selection-background-color: {c['selection']};
+        selection-color: {c['ink']};
         font-family: "Sora";
     }}
 
     QLineEdit:focus, QSpinBox:focus, QPlainTextEdit:focus {{
-        border: 1px solid {c['teal']};
+        border: 1px solid {c['accent_dim']};
     }}
 
     QPlainTextEdit#logView {{
@@ -210,75 +208,79 @@ def stylesheet() -> str:
         color: {c['log_fg']};
         font-family: "IBM Plex Mono";
         font-size: 11.5px;
-        padding: 8px 12px 12px 12px;
+        padding: 4px 10px 10px 10px;
     }}
 
     QPlainTextEdit#verifyOut {{
-        background: {c['surface']};
-        border: 1px solid {c['line']};
-        border-radius: 12px;
+        background: {c['input']};
+        border: 1px solid {c['border']};
+        border-radius: 4px;
         font-family: "IBM Plex Mono";
         font-size: 11.5px;
         padding: 10px;
+        color: {c['log_fg']};
     }}
 
     QPushButton {{
-        background: rgba(21, 32, 36, 0.05);
+        background: {c['panel_hi']};
         color: {c['ink']};
-        border: 1px solid {c['line']};
-        border-radius: 10px;
-        padding: 9px 14px;
+        border: 1px solid {c['border']};
+        border-radius: 4px;
+        padding: 7px 12px;
         font-family: "Sora";
-        font-weight: 600;
-        font-size: 12.5px;
+        font-weight: 500;
+        font-size: 12px;
     }}
 
     QPushButton:hover {{
-        background: rgba(21, 32, 36, 0.09);
-        border-color: #aebbc2;
+        background: #2c2c2c;
+        border-color: {c['border_hi']};
     }}
 
     QPushButton:pressed {{
-        background: rgba(21, 32, 36, 0.14);
+        background: #222222;
     }}
 
     QPushButton:disabled {{
-        color: #9aa7ae;
-        background: rgba(21, 32, 36, 0.03);
+        color: {c['dim']};
+        background: {c['bg_elev']};
+        border-color: {c['border']};
     }}
 
     QPushButton#primaryBtn {{
-        background: qlineargradient(
-            x1:0, y1:0, x2:0, y2:1,
-            stop:0 {c['teal_hi']}, stop:1 {c['teal']}
-        );
-        color: white;
-        border: 1px solid {c['teal_deep']};
+        background: {c['accent']};
+        color: #0b1220;
+        border: 1px solid {c['accent']};
+        font-weight: 600;
     }}
 
     QPushButton#primaryBtn:hover {{
-        background: qlineargradient(
-            x1:0, y1:0, x2:0, y2:1,
-            stop:0 #2dd4bf, stop:1 {c['teal_hi']}
-        );
+        background: #6aadff;
+        border-color: #6aadff;
     }}
 
     QPushButton#dangerBtn {{
-        background: rgba(180, 35, 24, 0.08);
+        background: {c['danger_soft']};
         color: {c['danger']};
-        border: 1px solid rgba(180, 35, 24, 0.28);
+        border: 1px solid rgba(240, 113, 120, 0.30);
     }}
 
     QPushButton#dangerBtn:hover {{
-        background: rgba(180, 35, 24, 0.14);
+        background: rgba(240, 113, 120, 0.20);
     }}
 
     QPushButton#ghostBtn {{
         background: transparent;
-        border: 1px dashed {c['line']};
+        border: 1px solid {c['border']};
         color: {c['muted']};
-        min-width: 36px;
-        padding: 8px 10px;
+        min-width: 32px;
+        padding: 6px 10px;
+    }}
+
+    QPushButton#ghostBtn:hover {{
+        color: {c['ink']};
+        border-color: {c['border_hi']};
+        background: rgba(255, 255, 255, 0.04);
     }}
 
     QCheckBox {{
@@ -288,50 +290,88 @@ def stylesheet() -> str:
     }}
 
     QCheckBox::indicator {{
-        width: 18px;
-        height: 18px;
-        border-radius: 6px;
-        border: 1px solid {c['line']};
-        background: {c['surface']};
+        width: 15px;
+        height: 15px;
+        border-radius: 3px;
+        border: 1px solid {c['border_hi']};
+        background: {c['input']};
     }}
 
     QCheckBox::indicator:checked {{
-        background: {c['teal']};
-        border: 1px solid {c['teal_deep']};
+        background: {c['accent']};
+        border: 1px solid {c['accent']};
     }}
 
     QGroupBox {{
-        background: rgba(255,255,255,0.35);
-        border: 1px solid {c['line']};
-        border-radius: 12px;
-        margin-top: 14px;
+        background: {c['bg_elev']};
+        border: 1px solid {c['border']};
+        border-radius: 4px;
+        margin-top: 12px;
         padding: 14px 12px 12px 12px;
         font-weight: 600;
+        color: {c['muted']};
     }}
 
     QGroupBox::title {{
         subcontrol-origin: margin;
-        left: 12px;
-        padding: 0 6px;
+        left: 10px;
+        padding: 0 5px;
         color: {c['muted']};
-        font-size: 11px;
-        font-weight: 700;
+        font-size: 10px;
+        font-weight: 600;
         letter-spacing: 0.8px;
+    }}
+
+    QFormLayout {{
+        color: {c['muted']};
     }}
 
     QScrollBar:vertical {{
         background: transparent;
         width: 10px;
-        margin: 4px;
+        margin: 2px;
     }}
 
     QScrollBar::handle:vertical {{
-        background: #6b7c84;
+        background: #3a3a3a;
         border-radius: 4px;
-        min-height: 24px;
+        min-height: 28px;
+    }}
+
+    QScrollBar::handle:vertical:hover {{
+        background: #4a4a4a;
     }}
 
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
         height: 0;
+    }}
+
+    QScrollBar:horizontal {{
+        background: transparent;
+        height: 10px;
+        margin: 2px;
+    }}
+
+    QScrollBar::handle:horizontal {{
+        background: #3a3a3a;
+        border-radius: 4px;
+        min-width: 28px;
+    }}
+
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+        width: 0;
+    }}
+
+    QSplitter::handle {{
+        background: {c['border']};
+        height: 1px;
+    }}
+
+    QToolTip {{
+        background: {c['panel_hi']};
+        color: {c['ink']};
+        border: 1px solid {c['border_hi']};
+        padding: 4px 8px;
+        font-size: 11px;
     }}
     """

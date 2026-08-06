@@ -1,4 +1,4 @@
-"""Ventana principal del iPod Nano Loader."""
+"""Ventana principal del iPod Nano Loader — chrome estilo Cursor."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer
 from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QFileDialog,
     QFormLayout,
@@ -22,7 +23,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
-    QTabWidget,
+    QSplitter,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -44,14 +46,23 @@ from ui.workers import (
     run_sync,
 )
 
+# (clave, etiqueta corta activity bar, tooltip)
+_NAV = (
+    ("device", "Dispo", "Dispositivo"),
+    ("download", "Bajar", "Descargar"),
+    ("prepare", "Tags", "Preparar"),
+    ("sync", "Sync", "Sincronizar"),
+    ("verify", "Check", "Verificar"),
+)
+
 
 def _path_row(line: QLineEdit, on_browse) -> QHBoxLayout:
     browse = QPushButton("…")
     browse.setObjectName("ghostBtn")
-    browse.setFixedWidth(40)
+    browse.setFixedWidth(36)
     browse.clicked.connect(on_browse)
     row = QHBoxLayout()
-    row.setSpacing(8)
+    row.setSpacing(6)
     row.addWidget(line, stretch=1)
     row.addWidget(browse)
     return row
@@ -76,50 +87,80 @@ class MainWindow(QMainWindow):
         super().__init__()
         load_fonts()
         self.setStyleSheet(stylesheet())
-        self.setWindowTitle("Nano Loader — iPod MC525")
-        self.resize(980, 720)
-        self.setMinimumSize(860, 620)
+        self.setWindowTitle("Nano Loader")
+        self.resize(1040, 740)
+        self.setMinimumSize(880, 640)
         self.cfg = load_config()
         self._worker: LogWorker | None = None
         self._pulse: QPropertyAnimation | None = None
+        self._nav_buttons: list[QPushButton] = []
 
         root = QWidget()
         root.setObjectName("root")
         self.setCentralWidget(root)
-        layout = QVBoxLayout(root)
-        layout.setContentsMargins(22, 18, 22, 16)
-        layout.setSpacing(14)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        layout.addWidget(self._build_header())
+        outer.addWidget(self._build_titlebar())
 
-        self.tabs = QTabWidget()
-        self.tabs.setDocumentMode(True)
-        layout.addWidget(self.tabs, stretch=3)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        outer.addLayout(body, stretch=1)
 
-        self.tabs.addTab(self._build_device_tab(), "Dispositivo")
-        self.tabs.addTab(self._build_download_tab(), "Descargar")
-        self.tabs.addTab(self._build_prepare_tab(), "Preparar")
-        self.tabs.addTab(self._build_sync_tab(), "Sincronizar")
-        self.tabs.addTab(self._build_verify_tab(), "Verificar")
+        right = QWidget()
+        right_l = QVBoxLayout(right)
+        right_l.setContentsMargins(0, 0, 0, 0)
+        right_l.setSpacing(0)
 
-        layout.addWidget(self._build_console(), stretch=2)
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(1)
 
+        content = QFrame()
+        content.setObjectName("contentPane")
+        content_l = QVBoxLayout(content)
+        content_l.setContentsMargins(0, 0, 0, 0)
+        content_l.setSpacing(0)
+
+        self.stack = QStackedWidget()
+        content_l.addWidget(self.stack)
+        self.stack.addWidget(self._build_device_tab())
+        self.stack.addWidget(self._build_download_tab())
+        self.stack.addWidget(self._build_prepare_tab())
+        self.stack.addWidget(self._build_sync_tab())
+        self.stack.addWidget(self._build_verify_tab())
+
+        self.splitter.addWidget(content)
+        self.splitter.addWidget(self._build_console())
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 2)
+        self.splitter.setSizes([460, 220])
+
+        right_l.addWidget(self.splitter)
+        # Activity bar after stack so nav can switch pages.
+        body.addWidget(self._build_activity_bar())
+        body.addWidget(right, stretch=1)
+
+        self._nav_group.button(0).setChecked(True)
         self.refresh_device()
-        QTimer.singleShot(80, self._intro_motion)
+        QTimer.singleShot(60, self._intro_motion)
 
     # --- chrome ------------------------------------------------------------
-    def _build_header(self) -> QWidget:
+    def _build_titlebar(self) -> QWidget:
         bar = QFrame()
-        bar.setObjectName("headerBar")
+        bar.setObjectName("titleBar")
+        bar.setFixedHeight(44)
         row = QHBoxLayout(bar)
-        row.setContentsMargins(2, 0, 2, 4)
-        row.setSpacing(16)
+        row.setContentsMargins(14, 0, 14, 0)
+        row.setSpacing(12)
 
         brand = QVBoxLayout()
         brand.setSpacing(0)
-        title = QLabel("NANO LOADER")
+        title = QLabel("Nano Loader")
         title.setObjectName("brandMark")
-        sub = QLabel("AXL · descarga · tags · sync firmado · eject")
+        sub = QLabel("iPod MC525 · descarga · tags · sync · eject")
         sub.setObjectName("brandSub")
         brand.addWidget(title)
         brand.addWidget(sub)
@@ -129,20 +170,46 @@ class MainWindow(QMainWindow):
         self.status_badge.setObjectName("statusBadge")
         self.status_badge.setProperty("state", "off")
         self.status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status_badge.setMinimumWidth(210)
+        self.status_badge.setMinimumWidth(190)
         row.addWidget(self.status_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
+        return bar
+
+    def _build_activity_bar(self) -> QWidget:
+        bar = QFrame()
+        bar.setObjectName("activityBar")
+        bar.setFixedWidth(56)
+        col = QVBoxLayout(bar)
+        col.setContentsMargins(0, 10, 0, 10)
+        col.setSpacing(2)
+
+        self._nav_group = QButtonGroup(self)
+        self._nav_group.setExclusive(True)
+        self._nav_group.idClicked.connect(self.stack.setCurrentIndex)
+
+        for i, (_key, label, tip) in enumerate(_NAV):
+            btn = QPushButton(label)
+            btn.setObjectName("navBtn")
+            btn.setCheckable(True)
+            btn.setToolTip(tip)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedHeight(52)
+            self._nav_group.addButton(btn, i)
+            self._nav_buttons.append(btn)
+            col.addWidget(btn)
+
+        col.addStretch(1)
         return bar
 
     def _build_console(self) -> QWidget:
         frame = QFrame()
-        frame.setObjectName("consoleFrame")
+        frame.setObjectName("terminalFrame")
         v = QVBoxLayout(frame)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
 
         head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 10, 0)
-        title = QLabel("REGISTRO")
+        head.setContentsMargins(12, 8, 10, 4)
+        title = QLabel("OUTPUT")
         title.setObjectName("consoleTitle")
         head.addWidget(title)
         head.addStretch()
@@ -151,15 +218,15 @@ class MainWindow(QMainWindow):
         self.log.setObjectName("logView")
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(5000)
-        self.log.setPlaceholderText("Aquí aparecen descargas, prepare, sync y verify…")
+        self.log.setPlaceholderText("Descargas, prepare, sync y verify aparecen aquí…")
         mono = QFont("IBM Plex Mono")
         mono.setPointSize(10)
         self.log.setFont(mono)
-        self.log.setMinimumHeight(160)
+        self.log.setMinimumHeight(120)
 
         clear_btn = QPushButton("Limpiar")
         clear_btn.setObjectName("ghostBtn")
-        clear_btn.setFixedHeight(28)
+        clear_btn.setFixedHeight(26)
         clear_btn.clicked.connect(self.log.clear)
         head.addWidget(clear_btn)
         v.addLayout(head)
@@ -167,16 +234,28 @@ class MainWindow(QMainWindow):
         return frame
 
     def _intro_motion(self) -> None:
-        """Entrada suave del badge de estado."""
         effect = QGraphicsOpacityEffect(self.status_badge)
         self.status_badge.setGraphicsEffect(effect)
         anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(520)
+        anim.setDuration(420)
         anim.setStartValue(0.0)
         anim.setEndValue(1.0)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         anim.start()
         self._pulse = anim
+
+        # Ligero fade-in del panel de contenido
+        pane = self.stack.currentWidget()
+        if pane is not None:
+            pe = QGraphicsOpacityEffect(pane)
+            pane.setGraphicsEffect(pe)
+            pa = QPropertyAnimation(pe, b"opacity", self)
+            pa.setDuration(380)
+            pa.setStartValue(0.0)
+            pa.setEndValue(1.0)
+            pa.setEasingCurve(QEasingCurve.Type.OutCubic)
+            pa.start()
+            self._pane_fade = pa
 
     def _set_status(self, text: str, state: str) -> None:
         self.status_badge.setText(text)
@@ -223,7 +302,7 @@ class MainWindow(QMainWindow):
     def _build_device_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(16, 16, 16, 16)
+        v.setContentsMargins(22, 18, 22, 18)
         v.setSpacing(12)
 
         v.addWidget(_section_title("Dispositivo"))
@@ -242,7 +321,7 @@ class MainWindow(QMainWindow):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         self.device_info.setStyleSheet(
-            "font-family: 'IBM Plex Mono'; font-size: 12px; line-height: 1.45;"
+            "font-family: 'IBM Plex Mono'; font-size: 12px; color: #c8c8c8;"
         )
         box_l.addWidget(self.device_info)
         v.addWidget(box)
@@ -310,7 +389,7 @@ class MainWindow(QMainWindow):
     def _build_download_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(16, 16, 16, 16)
+        v.setContentsMargins(22, 18, 22, 18)
         v.setSpacing(12)
 
         v.addWidget(_section_title("Descargar"))
@@ -397,7 +476,7 @@ class MainWindow(QMainWindow):
     def _build_prepare_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(16, 16, 16, 16)
+        v.setContentsMargins(22, 18, 22, 18)
         v.setSpacing(12)
 
         v.addWidget(_section_title("Preparar"))
@@ -487,7 +566,7 @@ class MainWindow(QMainWindow):
     def _build_sync_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(16, 16, 16, 16)
+        v.setContentsMargins(22, 18, 22, 18)
         v.setSpacing(12)
 
         v.addWidget(_section_title("Sincronizar"))
@@ -519,7 +598,7 @@ class MainWindow(QMainWindow):
 
         btn = QPushButton("Sincronizar al iPod")
         btn.setObjectName("primaryBtn")
-        btn.setMinimumHeight(40)
+        btn.setMinimumHeight(36)
         btn.clicked.connect(self._sync)
         v.addWidget(btn)
         v.addStretch()
@@ -558,7 +637,7 @@ class MainWindow(QMainWindow):
     def _build_verify_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(16, 16, 16, 16)
+        v.setContentsMargins(22, 18, 22, 18)
         v.setSpacing(12)
 
         v.addWidget(_section_title("Verificar y expulsar"))
