@@ -65,19 +65,19 @@ def _strip_youtube_noise(stem: str) -> str:
     s = re.sub(r"\[[^\]]*\]", _drop_if_junk, s)
     s = re.sub(r"(?i)\s*[-:]\s*official\s*$", "", s)
     s = re.sub(r"\s+", " ", s).strip(" -–—._/")
-    # Unifica separadores de feat / collab en el nombre
-    s = re.sub(r"(?i)\s*\((?:ft|feat|featuring)\.?\s*([^)]+)\)", r" & \1", s)
+    # Normaliza "x" de colaboración entre tokens (Artista x Artista), no toca feat.
     s = re.sub(r"(?i)\s+x\s+", " & ", s)
-    s = re.sub(r"(?i)\s+ft\.?\s+", " & ", s)
-    s = re.sub(r"(?i)\s+feat\.?\s+", " & ", s)
-    s = re.sub(r"(?i)\s+featuring\s+", " & ", s)
     return s
 
 
 def _looks_like_artist_list(s: str) -> bool:
-    return bool(re.search(r",|&", s)) or bool(
-        re.search(r"(?i)\b(ft|feat|featuring)\b", s)
-    )
+    """Lista de artistas (comas / &), no un título con '(feat. …)'."""
+    if re.search(r"(?i)\b(ft|feat|featuring)\b", s):
+        # "3 Am (feat. Na$ty V)" es título, no lista de artistas.
+        if re.search(r"(?i)\([^)]*\b(?:ft|feat|featuring)\b", s):
+            return False
+        return True
+    return bool(re.search(r",|&", s))
 
 
 def _guess_from_filename(path: Path) -> tuple[str, str, str]:
@@ -95,11 +95,20 @@ def _guess_from_filename(path: Path) -> tuple[str, str, str]:
 
 def safe_track_filename(artist: str, title: str, max_len: int = 160) -> str:
     name = f"{artist} - {title}".strip(" -")
-    name = re.sub(r'[<>:"/\\|?*]', "", name)
+    # FAT/iPod no permiten *; 'v***a' → 'vxxxa' (mejor que truncar a 'va').
+    name = name.replace("*", "x")
+    name = re.sub(r'[<>:"/\\|?]', "", name)
     name = re.sub(r"\s+", " ", name).strip(" .")
     if len(name) > max_len:
         name = name[:max_len].rstrip(" .")
     return name or "track"
+
+
+def _title_for_search(title: str) -> str:
+    """Título limpio para queries (sin feat./remix ruidoso extremo)."""
+    t = re.sub(r"(?i)\s*\((?:ft|feat|featuring)\.?\s*[^)]+\)", "", title)
+    t = re.sub(r"(?i)\s+(?:ft|feat|featuring)\.?\s+.+$", "", t)
+    return re.sub(r"\s+", " ", t).strip() or title
 
 
 def _unique_path(dest: Path) -> Path:
@@ -293,22 +302,54 @@ def _deezer_album_extras(album_id: int | str, timeout: float = 12.0) -> dict:
     return extras
 
 
+def _query_has_artist(q: str, artist: str) -> bool:
+    """True si la query incluye algún token de artista (evita soft ciego por título)."""
+    qn = _norm(q)
+    for part in split_artists(artist) or [artist]:
+        words = [w for w in _norm(part).split() if len(w) > 2]
+        if words and any(w in qn for w in words):
+            return True
+        # Iniciales / nombres cortos tipo "obs", "yeyo"
+        short = [w for w in _norm(part).split() if len(w) >= 2]
+        if short and all(w in qn for w in short):
+            return True
+    return False
+
+
 def search_official(
     title: str, artist: str, *, soft: bool = False
 ) -> dict | None:
-    """Álbum, portada, albumartist y género exclusivamente desde Deezer.
+    """Álbum, portada, albumartist y género desde Deezer.
 
-    `soft=True` (cuando ya hay match del export): acepta título fuerte aunque
-    Deezer atribuya el track a otro crédito del mismo tema.
+    `soft=True`: acepta título fuerte aunque Deezer atribuya el track a un
+    colectivo/sello distinto (p. ej. LA OBSESIÓN vs Yeyo & Doony Graff),
+    siempre que la query haya incluido al artista pedido.
     """
     first = _first_artist(artist)
-    queries = [f'artist:"{first}" track:"{title}"', f"{first} {title}", title]
-    if artist.lower() != first.lower():
-        queries.insert(2, f"{artist} {title}")
+    title_q = _title_for_search(title)
+    artists = split_artists(artist) or ([first] if first else [])
+
+    queries: list[str] = []
+    if first:
+        queries.append(f'artist:"{first}" track:"{title_q}"')
+        queries.append(f"{first} {title_q}")
+    if artist and artist.casefold() != (first or "").casefold():
+        queries.append(f"{artist} {title_q}")
+    for a in artists[1:4]:
+        queries.append(f"{a} {title_q}")
+    queries.append(title_q)
+    # Dedup preservando orden
+    seen_q: set[str] = set()
+    uniq_q: list[str] = []
+    for q in queries:
+        key = q.casefold()
+        if q and key not in seen_q:
+            seen_q.add(key)
+            uniq_q.append(q)
 
     best: dict | None = None
     best_score = 0.0
-    for q in queries:
+    for q in uniq_q:
         for item in _deezer_query(q):
             album = item.get("album") or {}
             candidate = {
@@ -320,9 +361,21 @@ def search_official(
                 "albumId": album.get("id"),
             }
             score = _match_score(candidate, title, artist)
-            if score == 0 and soft and _title_related(title, candidate["trackName"]) >= 2.5:
-                # Título OK; artista de Deezer distinto (compilaciones / feat.).
-                score = 1.5 + _title_related(title, candidate["trackName"]) * 0.25
+            if score == 0:
+                tr = _title_related(title, candidate["trackName"])
+                if tr < 2.5:
+                    tr = _title_related(title_q, candidate["trackName"])
+                # Soft: título OK solo si la query incluía al artista pedido
+                # (colectivos tipo LA OBSESIÓN). Nunca soft con query solo-título
+                # (evita 'Marroneo' → King Doudou u otros homónimos).
+                if tr >= 2.5 and _query_has_artist(q, artist):
+                    got_art = candidate.get("artistName") or ""
+                    ov = max(
+                        _artist_overlap(artist, got_art),
+                        _artist_overlap(got_art, artist),
+                    )
+                    if ov >= 0.25 or tr >= 4.0 or soft:
+                        score = 1.5 + tr * 0.25
             if score > best_score:
                 best, best_score = candidate, score
         if best_score >= 3:
@@ -409,6 +462,33 @@ def find_in_export(
     return best if best_score >= 2.5 else None
 
 
+def _ffmpeg_square_cover(source: Path, destination: Path) -> None:
+    """Convierte cualquier imagen/video embebido a JPEG 240×240 sin metadata."""
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(source),
+            "-vf",
+            "scale=240:240:force_original_aspect_ratio=increase,crop=240:240",
+            "-frames:v",
+            "1",
+            "-map_metadata",
+            "-1",
+            "-q:v",
+            "4",
+            str(destination),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0 or not destination.is_file():
+        raise RuntimeError(result.stderr.strip() or "ffmpeg no generó la portada")
+
+
 def _download_optimized_cover(url: str, destination: Path) -> None:
     """Descarga desde Deezer y crea JPEG 240x240, calidad 85, sin metadata."""
     response = _SESSION.get(url, timeout=20)
@@ -417,29 +497,38 @@ def _download_optimized_cover(url: str, destination: Path) -> None:
         raw.write(response.content)
         raw_path = Path(raw.name)
     try:
-        result = subprocess.run(
+        _ffmpeg_square_cover(raw_path, destination)
+    finally:
+        raw_path.unlink(missing_ok=True)
+
+
+def _optimize_embedded_cover(audio: Path, destination: Path) -> bool:
+    """Extrae artwork del M4A y lo deja en 240×240. False si no hay cover."""
+    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as raw:
+        raw_path = Path(raw.name)
+    try:
+        extract = subprocess.run(
             [
                 "ffmpeg",
                 "-y",
                 "-v",
                 "error",
                 "-i",
-                str(raw_path),
-                "-vf",
-                "scale=240:240:force_original_aspect_ratio=increase,crop=240:240",
+                str(audio),
+                "-an",
                 "-frames:v",
                 "1",
-                "-map_metadata",
-                "-1",
-                "-q:v",
-                "4",
-                str(destination),
+                str(raw_path),
             ],
             capture_output=True,
             text=True,
         )
-        if result.returncode != 0 or not destination.is_file():
-            raise RuntimeError(result.stderr.strip() or "ffmpeg no generó la portada")
+        if extract.returncode != 0 or not raw_path.is_file() or raw_path.stat().st_size < 100:
+            return False
+        _ffmpeg_square_cover(raw_path, destination)
+        return destination.is_file()
+    except Exception:
+        return False
     finally:
         raw_path.unlink(missing_ok=True)
 
@@ -491,6 +580,7 @@ def prepare_track(
     albumartist = ""
     genre = ""
     art_url = None
+    cover_source = ""
 
     # Tags de título/artista: export/filename. Deezer: álbum, albumartist, género, portada.
     meta = search_official(f_title, f_artist) if f_title else None
@@ -500,22 +590,27 @@ def prepare_track(
         if meta:
             f_title, f_artist = f_artist, f_title
             title, artist = f_title, f_artist
-    # Con export confirmado, relajar match de Deezer (compilaciones / feat. raros).
-    if not meta and f_title and from_export:
+    # Soft: colectivos Deezer (LA OBSESIÓN, etc.) o export confirmado.
+    if not meta and f_title:
         meta = search_official(f_title, f_artist, soft=True)
     if meta:
         album = meta.get("collectionName") or ""
         albumartist = meta.get("albumArtist") or _first_artist(artist)
         genre = meta.get("genre") or ""
         art_url = meta.get("artworkUrl100") or meta.get("artworkUrl60")
-    elif log:
-        log(f"FAIL sin portada oficial en Deezer: {path.name} ({f_artist} — {f_title})")
-        return False
+        cover_source = "Deezer"
 
     # No dejar el género basura de YouTube/yt-dlp si Deezer no devolvió uno.
     current_genre = (_read_tags(work).get("genre") or "").strip()
-    if not genre and current_genre.lower() in ("", "music"):
-        genre = "Latino"
+    if not genre:
+        if current_genre and current_genre.lower() != "music":
+            genre = current_genre
+        else:
+            genre = "Latino"
+    if not album:
+        album = title
+    if not albumartist:
+        albumartist = _first_artist(artist) or artist
 
     need_art = force_artwork or not _has_official_artwork(work)
     art_path: Path | None = None
@@ -527,8 +622,30 @@ def prepare_track(
             _download_optimized_cover(art_url, art_path)
         except Exception as exc:
             if log:
-                log(f"No se pudo descargar portada: {exc}")
+                log(f"No se pudo descargar portada Deezer: {exc}")
             art_path.unlink(missing_ok=True)
+            art_path = None
+            art_url = None
+
+    # Fallback: underground a menudo no está en Deezer → miniatura embebida a 240×240.
+    if need_art and art_path is None:
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+            art_path = Path(tmp.name)
+        if _optimize_embedded_cover(work, art_path):
+            cover_source = "embebida→240×240"
+            if log and not meta:
+                log(
+                    f"Sin Deezer; portada embebida optimizada: {path.name} "
+                    f"({artist} — {title})"
+                )
+        else:
+            art_path.unlink(missing_ok=True)
+            art_path = None
+            if log:
+                log(
+                    f"FAIL sin portada (ni Deezer ni embebida): {path.name} "
+                    f"({artist} — {title})"
+                )
             return False
 
     cmd = [_atomicparsley_bin(), str(work), "--overWrite"]
@@ -572,7 +689,12 @@ def prepare_track(
             final = target
 
     if log:
-        cover = "Deezer 240×240 optimizada" if art_url and need_art else "portada existente"
+        if cover_source == "Deezer" and need_art:
+            cover = "Deezer 240×240 optimizada"
+        elif cover_source.startswith("embebida"):
+            cover = "embebida 240×240 (sin Deezer)"
+        else:
+            cover = "portada existente"
         arts = " · ".join(split_artists(artist)) or artist
         rename_note = f" → {final.name}" if final.name != path.name else ""
         log(

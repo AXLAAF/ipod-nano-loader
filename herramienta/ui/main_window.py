@@ -276,10 +276,10 @@ class MainWindow(QMainWindow):
         v.addLayout(form)
 
         help_l = QLabel(
-            "Fuente de verdad: export/lista 'Artista - Título'. Deezer aporta álbum, "
-            "albumartist, género y portada JPEG 240×240. Si detecta thumbnail de "
-            "YouTube (p. ej. 1280×720), la reemplaza sola. 'Verificar carpeta' revisa "
-            "portadas, duplicados y tags; 'Quitar duplicados' deja una copia por canción."
+            "Fuente de verdad: export/lista 'Artista - Título' (canciones.txt en la carpeta). "
+            "Deezer aporta álbum, albumartist, género y portada JPEG 240×240. Si Deezer no "
+            "tiene el tema (underground), usa la miniatura embebida recortada a 240×240. "
+            "'Verificar carpeta' revisa portadas, duplicados y tags."
         )
         help_l.setWordWrap(True)
         v.addWidget(help_l)
@@ -380,8 +380,11 @@ class MainWindow(QMainWindow):
             "queda unificado (un solo YHLQMDLG). La lista global de Canciones puede "
             "mostrar la colaboración una vez por artista: es el límite del formato "
             "del Nano. Desmárcala para una sola entrada por canción.\n\n"
-            "Usa libgpod vía sync_ipod para escribir iTunesCDB firmado, bases sqlite "
-            "y ArtworkDB/.ithmb. No uses Rhythmbox para esta carga."
+            "Puedes sincronizar varias playlists seguidas (sin 'Reemplazar'): el sync "
+            "regenera todas las portadas y no duplica canciones ya presentes. "
+            "'Reemplazar base' borra la biblioteca del iPod y empieza de cero.\n\n"
+            "Usa libgpod vía sync_ipod (iTunesCDB firmado + sqlite + ArtworkDB). "
+            "No uses Rhythmbox para esta carga."
         )
         warn.setWordWrap(True)
         v.addWidget(warn)

@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 typedef struct {
@@ -274,12 +275,202 @@ static gchar **split_artists(const char *artists, guint *out_n) {
     return (gchar **)g_ptr_array_free(list, FALSE);
 }
 
+static gboolean same_ci(const char *a, const char *b) {
+    if (!a || !b) {
+        return FALSE;
+    }
+    gchar *ca = g_utf8_casefold(a, -1);
+    gchar *cb = g_utf8_casefold(b, -1);
+    gboolean eq = g_strcmp0(ca, cb) == 0;
+    g_free(ca);
+    g_free(cb);
+    return eq;
+}
+
+static Itdb_Track *find_track(Itdb_iTunesDB *db, const char *title,
+                              const char *artist) {
+    if (!title || !*title || !artist || !*artist) {
+        return NULL;
+    }
+    for (GList *l = db->tracks; l; l = l->next) {
+        Itdb_Track *t = (Itdb_Track *)l->data;
+        if (same_ci(t->title, title) && same_ci(t->artist, artist)) {
+            return t;
+        }
+    }
+    return NULL;
+}
+
+static gboolean track_in_playlist(Itdb_Playlist *pl, Itdb_Track *track) {
+    if (!pl || !track) {
+        return FALSE;
+    }
+    for (GList *l = pl->members; l; l = l->next) {
+        if (l->data == track) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static void wipe_artwork_dir(const char *mount) {
+    gchar *art = g_build_filename(mount, "iPod_Control", "Artwork", NULL);
+    g_mkdir_with_parents(art, 0755);
+    GDir *dir = g_dir_open(art, 0, NULL);
+    if (dir) {
+        const gchar *name;
+        while ((name = g_dir_read_name(dir)) != NULL) {
+            gchar *path = g_build_filename(art, name, NULL);
+            g_unlink(path);
+            g_free(path);
+        }
+        g_dir_close(dir);
+    }
+    g_free(art);
+}
+
+/* Extrae portada del audio a memoria (JPEG). NULL si no hay cover usable. */
+static GBytes *extract_cover_bytes(const char *audio) {
+    gchar *tmp_jpg = NULL;
+    gint fd = g_file_open_tmp("ipod_cover_XXXXXX.jpg", &tmp_jpg, NULL);
+    if (fd < 0 || !tmp_jpg) {
+        if (fd >= 0) {
+            close(fd);
+        }
+        return NULL;
+    }
+    close(fd);
+
+    gchar *argv[] = {
+        "ffmpeg", "-y", "-v", "error", "-i", (gchar *)audio,
+        "-an", "-frames:v", "1", tmp_jpg, NULL
+    };
+    gint status = 0;
+    GError *err = NULL;
+    if (!g_spawn_sync(NULL, argv, NULL,
+                      G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
+                          G_SPAWN_STDERR_TO_DEV_NULL,
+                      NULL, NULL, NULL, NULL, &status, &err)) {
+        if (err) {
+            g_error_free(err);
+        }
+        g_unlink(tmp_jpg);
+        g_free(tmp_jpg);
+        return NULL;
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        g_unlink(tmp_jpg);
+        g_free(tmp_jpg);
+        return NULL;
+    }
+
+    gchar *data = NULL;
+    gsize len = 0;
+    if (!g_file_get_contents(tmp_jpg, &data, &len, NULL) || len < 2000 ||
+        (guchar)data[0] != 0xFF || (guchar)data[1] != 0xD8) {
+        g_free(data);
+        g_unlink(tmp_jpg);
+        g_free(tmp_jpg);
+        return NULL;
+    }
+    g_unlink(tmp_jpg);
+    g_free(tmp_jpg);
+    return g_bytes_new_take(data, len);
+}
+
+/*
+ * Regenera portadas ANTES de itdb_write al anexar playlists.
+ * Usa set_thumbnails_from_data (bytes en memoria, un JPEG por archivo físico)
+ * — el rebuild anterior borraba los JPG temp antes del write y/o reutilizaba
+ * mal ArtworkDB, dejando UNA portada fea en todas las canciones.
+ */
+static void rebuild_all_artwork(Itdb_iTunesDB *db) {
+    const gchar *mount = itdb_get_mountpoint(db);
+    if (!mount) {
+        return;
+    }
+
+    guint n_tracks = g_list_length(db->tracks);
+    if (n_tracks == 0) {
+        return;
+    }
+
+    fprintf(stdout, "REBUILD artwork for %u tracks…\n", n_tracks);
+    fflush(stdout);
+
+    for (GList *l = db->tracks; l; l = l->next) {
+        itdb_track_remove_thumbnails((Itdb_Track *)l->data);
+    }
+    wipe_artwork_dir(mount);
+
+    /* path_en_ipod → GBytes JPEG (una vez por archivo físico) */
+    GHashTable *covers =
+        g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                              (GDestroyNotify)g_bytes_unref);
+    guint ok = 0;
+    guint fail = 0;
+
+    for (GList *l = db->tracks; l; l = l->next) {
+        Itdb_Track *track = (Itdb_Track *)l->data;
+        if (!track->ipod_path || !*track->ipod_path) {
+            continue;
+        }
+        gchar *abspath = itdb_filename_on_ipod(track);
+        if (!abspath || !g_file_test(abspath, G_FILE_TEST_IS_REGULAR)) {
+            g_free(abspath);
+            fail++;
+            continue;
+        }
+
+        GBytes *bytes = (GBytes *)g_hash_table_lookup(covers, abspath);
+        if (!bytes) {
+            bytes = extract_cover_bytes(abspath);
+            if (!bytes) {
+                g_free(abspath);
+                fail++;
+                continue;
+            }
+            g_hash_table_insert(covers, g_strdup(abspath), bytes);
+        }
+
+        gsize len = 0;
+        const guchar *data = g_bytes_get_data(bytes, &len);
+        if (itdb_track_set_thumbnails_from_data(track, data, len)) {
+            ok++;
+        } else {
+            fail++;
+        }
+        g_free(abspath);
+    }
+
+    fprintf(stdout, "REBUILD artwork done set=%u fail=%u unique_files=%u\n", ok,
+            fail, g_hash_table_size(covers));
+    fflush(stdout);
+
+    /* Los bytes siguen vivos hasta destroy; itdb_write ya copió a ArtworkDB. */
+    g_hash_table_destroy(covers);
+}
+
 /* Misma pista en disco, otro artista: aparece en Artists sin re-copiar el archivo.
  * Sin álbum ni número de pista: así el álbum real no lista la canción una vez
  * por colaborador. Solo va al MPL, no a la playlist custom. */
 static void add_artist_alias(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
                              Itdb_Track *primary, const char *artist,
                              const char *artwork) {
+    Itdb_Track *existing = find_track(db, primary->title, artist);
+    if (existing) {
+        if (artwork && *artwork && g_file_test(artwork, G_FILE_TEST_IS_REGULAR)) {
+            itdb_track_remove_thumbnails(existing);
+            itdb_track_set_thumbnails(existing, artwork);
+        }
+        if (!track_in_playlist(mpl, existing)) {
+            itdb_playlist_add_track(mpl, existing, -1);
+        }
+        fprintf(stdout, "ALIAS-EXISTS %s | %s\n", artist,
+                existing->title ? existing->title : "?");
+        fflush(stdout);
+        return;
+    }
     Itdb_Track *track = itdb_track_new();
     itdb_track_add(db, track, -1);
 
@@ -315,9 +506,6 @@ static gboolean add_one_track(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
                               const char *album, const char *albumartist,
                               const char *genre, gint tracklen_ms, gint track_nr,
                               const char *artwork) {
-    Itdb_Track *track = itdb_track_new();
-    itdb_track_add(db, track, -1);
-
     gchar *g_title = NULL;
     gchar *g_artist = NULL;
     if (!title || !*title) {
@@ -333,6 +521,57 @@ static gboolean add_one_track(Itdb_iTunesDB *db, Itdb_Playlist *mpl,
     const char *primary_artist =
         (n_artists > 0 && artist_list[0] && *artist_list[0]) ? artist_list[0]
                                                              : artists;
+
+    /* Dedupe: re-sync de la misma carpeta no debe volver a copiar. */
+    Itdb_Track *existing =
+        find_track(db, title ? title : "", primary_artist ? primary_artist : "");
+    if (existing && existing->ipod_path && *existing->ipod_path) {
+        if (album && *album) {
+            g_free(existing->album);
+            existing->album = g_strdup(album);
+        }
+        if (albumartist && *albumartist) {
+            g_free(existing->albumartist);
+            existing->albumartist = g_strdup(albumartist);
+        } else if (primary_artist && *primary_artist && !existing->albumartist) {
+            existing->albumartist = g_strdup(primary_artist);
+        }
+        if (genre && *genre) {
+            g_free(existing->genre);
+            existing->genre = g_strdup(genre);
+        }
+        if (tracklen_ms > 0) {
+            existing->tracklen = tracklen_ms;
+        }
+        if (artwork && *artwork && g_file_test(artwork, G_FILE_TEST_IS_REGULAR)) {
+            itdb_track_remove_thumbnails(existing);
+            itdb_track_set_thumbnails(existing, artwork);
+        }
+        if (!track_in_playlist(mpl, existing)) {
+            itdb_playlist_add_track(mpl, existing, -1);
+        }
+        if (!track_in_playlist(playlist, existing)) {
+            itdb_playlist_add_track(playlist, existing, -1);
+        }
+        fprintf(stdout, "SKIP-EXISTS %s | %s — %s\n", path,
+                existing->artist ? existing->artist : "?",
+                existing->title ? existing->title : "?");
+        fflush(stdout);
+        if (alias_collabs) {
+            for (guint i = 1; i < n_artists; i++) {
+                if (artist_list[i] && *artist_list[i]) {
+                    add_artist_alias(db, mpl, existing, artist_list[i], artwork);
+                }
+            }
+        }
+        g_strfreev(artist_list);
+        g_free(g_title);
+        g_free(g_artist);
+        return TRUE;
+    }
+
+    Itdb_Track *track = itdb_track_new();
+    itdb_track_add(db, track, -1);
 
     track->title = g_strdup(title ? title : "");
     if (primary_artist && *primary_artist) {
@@ -598,6 +837,12 @@ int main(int argc, char **argv) {
             free_options(&opt);
             return 4;
         }
+    }
+
+    /* Siempre regenerar portadas antes de escribir: evita ArtworkDB corrupto
+     * al anexar playlist 2 (las covers de playlist 1 quedaban rotas/cruzadas). */
+    if (!opt.init_only) {
+        rebuild_all_artwork(db);
     }
 
     error = NULL;

@@ -12,6 +12,8 @@ from .config import load_config
 
 LogFn = Callable[[str], None]
 
+_AUDIO_EXTS = {".m4a", ".mp4", ".m4b", ".aac", ".webm", ".opus", ".ogg", ".mp3"}
+
 
 def parse_song_list(text: str) -> list[str]:
     lines: list[str] = []
@@ -19,7 +21,6 @@ def parse_song_list(text: str) -> list[str]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        # Strip simple numbering: "01 - Artist - Title" stays as search query
         lines.append(line)
     return lines
 
@@ -27,9 +28,7 @@ def parse_song_list(text: str) -> list[str]:
 def load_list_file(path: Path) -> list[str]:
     text = path.read_text(encoding="utf-8", errors="ignore")
     if path.suffix.lower() == ".xspf":
-        # Extract <title> entries that look like tracks, fallback to locations
         titles = re.findall(r"<title>(.*?)</title>", text, flags=re.I | re.S)
-        # First title is often playlist name
         cleaned = [t.strip() for t in titles[1:] if t.strip()]
         if cleaned:
             return cleaned
@@ -41,7 +40,9 @@ def load_list_file(path: Path) -> list[str]:
 def safe_filename(query: str, max_len: int = 160) -> str:
     """Nombre de archivo limpio a partir de 'Artista - Título'."""
     name = query.strip()
-    name = re.sub(r'[<>:"/\\|?*]', "", name)
+    # '*' no es válido en FAT; 'v***a' → 'vxxxa' (evitar truncar a 'va').
+    name = name.replace("*", "x")
+    name = re.sub(r'[<>:"/\\|?]', "", name)
     name = re.sub(r"\s+", " ", name).strip(" .")
     if len(name) > max_len:
         name = name[:max_len].rstrip(" .")
@@ -60,26 +61,192 @@ def _unique_path(dest: Path) -> Path:
         n += 1
 
 
-def _newest_m4a(folder: Path, since: float) -> Path | None:
+def _norm_key(s: str) -> str:
+    s = s.casefold()
+    s = s.replace("*", "x")
+    s = re.sub(r"\([^)]*\)", " ", s)
+    s = re.sub(r"[^\w\s]", " ", s, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def find_existing_m4a(output_dir: Path, query: str) -> Path | None:
+    """M4A ya descargado para esta query (nombre exacto o fuzzy)."""
+    target = output_dir / f"{safe_filename(query)}.m4a"
+    if target.is_file() and target.stat().st_size > 50_000:
+        return target
+    want = _norm_key(safe_filename(query))
+    if not want:
+        return None
+    best: Path | None = None
+    for path in output_dir.glob("*.m4a"):
+        if path.stat().st_size <= 50_000:
+            continue
+        got = _norm_key(path.stem)
+        if got == want or want in got or got in want:
+            best = path
+            break
+    return best
+
+
+def _search_queries(query: str) -> list[str]:
+    """Variantes de búsqueda si yt-dlp no deja archivo usable."""
+    base = query.strip()
+    variants = [base]
+    # Quita feat. para búsquedas más simples
+    no_feat = re.sub(r"(?i)\s*\((?:ft|feat|featuring)\.?\s*[^)]+\)", "", base)
+    no_feat = re.sub(r"(?i)\s+(?:ft|feat|featuring)\.?\s+.+$", "", no_feat)
+    no_feat = re.sub(r"\s+", " ", no_feat).strip(" -")
+    if no_feat and no_feat.casefold() != base.casefold():
+        variants.append(no_feat)
+    # Sin puntuación ruidosa / censura
+    soft = base.replace("*", "").replace("$", "s").replace(".", " ")
+    soft = re.sub(r"\s+", " ", soft).strip()
+    if soft and soft not in variants:
+        variants.append(soft)
+    # Solo "Artista Título" sin guión
+    parts = [p.strip() for p in re.split(r"\s+-\s+", base, maxsplit=1) if p.strip()]
+    if len(parts) == 2:
+        variants.append(f"{parts[0]} {parts[1]}")
+        # Primer artista + título
+        first = re.split(r"\s*,\s*|\s+&\s+", parts[0])[0].strip()
+        if first:
+            variants.append(f"{first} {parts[1]}")
+    # Dedup
+    seen: set[str] = set()
+    out: list[str] = []
+    for v in variants:
+        key = v.casefold()
+        if v and key not in seen:
+            seen.add(key)
+            out.append(v)
+    return out
+
+
+def _ffmpeg_to_m4a(src: Path, dest: Path, bitrate: str) -> bool:
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(src),
+            "-c:a",
+            "aac",
+            "-b:a",
+            bitrate,
+            "-vn",
+            str(dest),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode == 0 and dest.is_file() and dest.stat().st_size > 50_000
+
+
+def _find_download_product(output_dir: Path, stamp: int, before: float) -> Path | None:
+    """Localiza el archivo que dejó yt-dlp (m4a u otro audio temporal)."""
+    # Prefijo .dl_<stamp>_
+    stamped = sorted(
+        output_dir.glob(f".dl_{stamp}_*"),
+        key=lambda p: p.stat().st_mtime if p.is_file() else 0,
+        reverse=True,
+    )
+    for cand in stamped:
+        if cand.is_file() and cand.suffix.lower() in _AUDIO_EXTS and cand.stat().st_size > 10_000:
+            return cand
+
+    # Cualquier audio nuevo en la carpeta
     newest: Path | None = None
-    newest_mtime = since - 0.001
-    for path in folder.glob("*.m4a"):
+    newest_mtime = before - 0.001
+    for path in output_dir.iterdir():
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in _AUDIO_EXTS:
+            continue
+        if path.name.startswith(".") and f".dl_{stamp}_" not in path.name:
+            continue
         try:
             mtime = path.stat().st_mtime
         except OSError:
             continue
-        if mtime >= newest_mtime:
-            newest = path
-            newest_mtime = mtime
-    for path in folder.glob("*.M4A"):
-        try:
-            mtime = path.stat().st_mtime
-        except OSError:
-            continue
-        if mtime >= newest_mtime:
+        if mtime >= newest_mtime and path.stat().st_size > 10_000:
             newest = path
             newest_mtime = mtime
     return newest
+
+
+def _run_ytdlp(
+    query: str,
+    outtmpl: str,
+    bitrate: str,
+    *,
+    default_search: str = "ytsearch1",
+) -> tuple[int, str, str]:
+    # Si ya viene con prefijo de extractor (ytsearch1:, scsearch1:), no forzar otro.
+    search_args: list[str] = []
+    if not re.match(r"^(yt|sc)search\d*:", query):
+        search_args = ["--default-search", default_search]
+    cmd = [
+        "yt-dlp",
+        "--extractor-args",
+        "youtube:player_client=android,mweb,web",
+        *search_args,
+        "-f",
+        "bestaudio/best",
+        "-x",
+        "--audio-format",
+        "m4a",
+        "--audio-quality",
+        "0",
+        "--postprocessor-args",
+        f"ExtractAudio:-c:a aac -b:a {bitrate}",
+        "--embed-thumbnail",
+        "--embed-metadata",
+        "--no-playlist",
+        "--no-mtime",
+        "--print",
+        "after_move:filepath",
+        "--print",
+        "filepath",
+        "-o",
+        outtmpl,
+        query,
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    return result.returncode, result.stdout or "", result.stderr or ""
+
+
+def _attempt_specs(query: str) -> list[tuple[str, str]]:
+    """(search_string, label) — YouTube primero, SoundCloud si YT no indexa."""
+    specs: list[tuple[str, str]] = []
+    for v in _search_queries(query):
+        specs.append((v, "youtube"))
+        specs.append((f"ytsearch1:{v} audio", "youtube"))
+        specs.append((f"ytsearch1:{v} video oficial", "youtube"))
+    # SoundCloud: útil para underground MX / Six Sex cuando ytsearch devuelve 0.
+    for v in _search_queries(query)[:3]:
+        specs.append((f"scsearch1:{v}", "soundcloud"))
+    # Dedup
+    seen: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for q, label in specs:
+        if q not in seen:
+            seen.add(q)
+            out.append((q, label))
+    return out
+
+
+def _path_from_ytdlp_output(stdout: str) -> Path | None:
+    for line in reversed(stdout.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        # yt-dlp a veces imprime varias rutas; coger la que exista
+        path = Path(line)
+        if path.is_file():
+            return path
+    return None
 
 
 def download_songs(
@@ -93,81 +260,124 @@ def download_songs(
     bitrate = bitrate or cfg.get("bitrate", "256k")
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    query_list = [q.strip() for q in queries if q and str(q).strip()]
+    # Export para Preparar: no pisar una lista más completa ya existente.
+    if query_list:
+        export_path = output_dir / "canciones.txt"
+        try:
+            existing_n = 0
+            if export_path.is_file():
+                existing_n = sum(
+                    1
+                    for line in export_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    if line.strip() and not line.startswith("#")
+                )
+            if existing_n < len(query_list):
+                export_path.write_text("\n".join(query_list) + "\n", encoding="utf-8")
+                if log:
+                    log(f"Export guardado: {export_path} ({len(query_list)} entradas)")
+            elif log and existing_n:
+                log(f"Export conservado: {export_path} ({existing_n} entradas)")
+        except OSError as exc:
+            if log:
+                log(f"No se pudo escribir canciones.txt: {exc}")
+
     ok = 0
     fail = 0
     skipped = 0
-    for query in queries:
+    for query in query_list:
         if cancel_check and cancel_check():
             if log:
                 log("Descarga cancelada")
             break
 
         target = output_dir / f"{safe_filename(query)}.m4a"
-        if target.is_file() and target.stat().st_size > 50_000:
+        existing = find_existing_m4a(output_dir, query)
+        if existing is not None:
+            # Unifica nombre al de la lista si era fuzzy (p. ej. v***a → vxxxa).
+            if existing.resolve() != target.resolve():
+                if not target.exists():
+                    existing.rename(target)
+                    existing = target
             skipped += 1
             ok += 1
             if log:
-                log(f"YA EXISTE: {target.name}")
+                log(f"YA EXISTE: {existing.name}")
             continue
 
         if log:
             log(f"Buscando: {query}")
 
-        # Plantilla temporal: luego renombramos con el query (Artista - Título),
-        # no con el título basura de YouTube.
-        stamp = int(time.time() * 1000) % 10_000_000
-        outtmpl = str(output_dir / f".dl_{stamp}_%(id)s.%(ext)s")
-        before = time.time()
-        # Formatos flexibles: evita "Requested format is not available".
-        cmd = [
-            "yt-dlp",
-            "--extractor-args",
-            "youtube:player_client=mweb,android,web",
-            "--default-search",
-            "ytsearch1",
-            "-f",
-            "bestaudio/best",
-            "-x",
-            "--audio-format",
-            "m4a",
-            "--postprocessor-args",
-            f"ExtractAudio:-c:a aac -b:a {bitrate}",
-            "--embed-thumbnail",
-            "--embed-metadata",
-            "--no-playlist",
-            "--print",
-            "after_move:filepath",
-            "-o",
-            outtmpl,
-            query,
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode == 0:
-            downloaded: Path | None = None
-            for line in reversed((result.stdout or "").splitlines()):
-                line = line.strip()
-                if line and Path(line).is_file():
-                    downloaded = Path(line)
-                    break
-            if downloaded is None:
-                downloaded = _newest_m4a(output_dir, before)
+        downloaded: Path | None = None
+        last_err = ""
+        for search_q, source in _attempt_specs(query):
+            stamp = int(time.time() * 1000) % 10_000_000
+            outtmpl = str(output_dir / f".dl_{stamp}_%(id)s.%(ext)s")
+            before = time.time()
+            default = "scsearch1" if source == "soundcloud" else "ytsearch1"
+            code, stdout, stderr = _run_ytdlp(
+                search_q, outtmpl, bitrate, default_search=default
+            )
+            # Playlist vacía (típico de ytsearch sin hits) → siguiente variante
+            combined = (stdout + "\n" + stderr).lower()
+            if "downloading 0 items" in combined:
+                last_err = f"sin resultados ({source}): {search_q}"
+                for junk in output_dir.glob(f".dl_{stamp}_*"):
+                    junk.unlink(missing_ok=True)
+                continue
 
-            if downloaded and downloaded.is_file():
-                final = _unique_path(target) if target.exists() else target
-                if downloaded.resolve() != final.resolve():
-                    downloaded.rename(final)
-                if log:
-                    log(f"OK: {query} → {final.name}")
+            candidate = _path_from_ytdlp_output(stdout)
+            if candidate is None:
+                candidate = _find_download_product(output_dir, stamp, before)
+
+            if candidate and candidate.is_file():
+                if candidate.suffix.lower() == ".m4a":
+                    downloaded = candidate
+                else:
+                    tmp_m4a = output_dir / f".dl_{stamp}_conv.m4a"
+                    if _ffmpeg_to_m4a(candidate, tmp_m4a, bitrate):
+                        candidate.unlink(missing_ok=True)
+                        downloaded = tmp_m4a
+                    else:
+                        last_err = f"no se pudo convertir {candidate.suffix} a m4a"
+                        candidate.unlink(missing_ok=True)
+                        continue
+                if log and (search_q != query or source != "youtube"):
+                    log(f"  (vía {source}: {search_q})")
+                break
+
+            for junk in output_dir.glob(f".dl_{stamp}_*"):
+                junk.unlink(missing_ok=True)
+            if code != 0:
+                err_lines = (stderr or stdout).strip().splitlines()
+                last_err = err_lines[-1] if err_lines else f"yt-dlp exit {code}"
+                # DRM de SoundCloud u otros → seguir con la siguiente fuente
+                if "drm" in last_err.lower():
+                    continue
             else:
-                if log:
-                    log(f"OK: {query} (sin renombrar: no se halló el M4A)")
+                last_err = f"sin archivo de audio ({source})"
+
+        if downloaded and downloaded.is_file():
+            final = target if not target.exists() else _unique_path(target)
+            if downloaded.resolve() != final.resolve():
+                downloaded.rename(final)
+            # Limpia otros .dl_ huérfanos recientes
+            for junk in output_dir.glob(".dl_*"):
+                try:
+                    if junk.is_file() and time.time() - junk.stat().st_mtime < 120:
+                        junk.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if log:
+                log(f"OK: {query} → {final.name}")
             ok += 1
         else:
             fail += 1
-            err = (result.stderr or result.stdout or "").strip().splitlines()
-            msg = err[-1] if err else "error desconocido"
             if log:
-                log(f"FAIL: {query} → {msg}")
+                log(f"FAIL: {query} → {last_err or 'error desconocido'}")
+
     if log and skipped:
         log(f"Omitidas (ya existían): {skipped}")
+    if log:
+        log(f"Listo: ({ok}, {fail}) — en disco: {len(list(output_dir.glob('*.m4a')))} M4A")
     return ok, fail
