@@ -40,6 +40,7 @@ from ui.workers import (
     run_audit_library,
     run_dedupe_library,
     run_download,
+    run_download_albums,
     run_eject,
     run_prepare,
     run_reencode_ipod,
@@ -51,6 +52,7 @@ from ui.workers import (
 _NAV = (
     ("device", "Dispo", "Dispositivo"),
     ("download", "Bajar", "Descargar"),
+    ("albums", "Album", "Álbumes"),
     ("prepare", "Tags", "Preparar"),
     ("sync", "Sync", "Sincronizar"),
     ("verify", "Check", "Verificar"),
@@ -129,6 +131,7 @@ class MainWindow(QMainWindow):
         content_l.addWidget(self.stack)
         self.stack.addWidget(self._build_device_tab())
         self.stack.addWidget(self._build_download_tab())
+        self.stack.addWidget(self._build_albums_tab())
         self.stack.addWidget(self._build_prepare_tab())
         self.stack.addWidget(self._build_sync_tab())
         self.stack.addWidget(self._build_verify_tab())
@@ -472,6 +475,116 @@ class MainWindow(QMainWindow):
         if self._worker and self._worker.isRunning():
             self._worker.cancel()
             self.append_log("Cancelación solicitada…")
+
+    # --- Albums tab --------------------------------------------------------
+    def _build_albums_tab(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(22, 18, 22, 18)
+        v.setSpacing(12)
+
+        v.addWidget(_section_title("Álbumes"))
+        v.addWidget(
+            _hint(
+                "Lista «Artista - Álbum» (un álbum por línea). "
+                "Deezer aporta el tracklist; cada álbum va a su carpeta "
+                "bajo Albunes/ como «Artista - Álbum/01 - …m4a» con tags, "
+                "número de pista y portada. Luego sincroniza carpeta a carpeta."
+            )
+        )
+
+        form = QFormLayout()
+        form.setSpacing(10)
+        default_list = str(
+            Path(self.cfg["library_dir"]) / "Albunes" / "Albunes variados.txt"
+        )
+        self.albums_list = QLineEdit(default_list)
+        form.addRow(
+            "Lista .txt",
+            _path_row(self.albums_list, self._browse_albums_list),
+        )
+        self.albums_outdir = QLineEdit(
+            str(Path(self.cfg["library_dir"]) / "Albunes")
+        )
+        form.addRow(
+            "Carpeta base",
+            _path_row(self.albums_outdir, self._browse_albums_out),
+        )
+        self.albums_bitrate = QLineEdit(self.cfg.get("bitrate", "256k"))
+        form.addRow("Bitrate AAC", self.albums_bitrate)
+        v.addLayout(form)
+
+        self.albums_preview = QPlainTextEdit()
+        self.albums_preview.setReadOnly(True)
+        self.albums_preview.setPlaceholderText(
+            "Carga la lista para ver los álbumes detectados…"
+        )
+        self.albums_preview.setMaximumHeight(180)
+        v.addWidget(self.albums_preview)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        btn_load = QPushButton("Cargar lista")
+        btn_load.clicked.connect(self._load_albums_preview)
+        btn_go = QPushButton("Descargar álbumes")
+        btn_go.setObjectName("primaryBtn")
+        btn_go.clicked.connect(self._download_albums)
+        btn_cancel = QPushButton("Cancelar")
+        btn_cancel.setObjectName("dangerBtn")
+        btn_cancel.clicked.connect(self._cancel_worker)
+        row.addWidget(btn_load)
+        row.addWidget(btn_go)
+        row.addWidget(btn_cancel)
+        row.addStretch()
+        v.addLayout(row)
+        v.addStretch()
+        QTimer.singleShot(120, self._load_albums_preview)
+        return w
+
+    def _browse_albums_list(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Lista de álbumes",
+            self.albums_list.text(),
+            "Listas (*.txt);;Todos (*)",
+        )
+        if path:
+            self.albums_list.setText(path)
+            self._load_albums_preview()
+
+    def _browse_albums_out(self) -> None:
+        path = QFileDialog.getExistingDirectory(
+            self, "Carpeta base de álbumes", self.albums_outdir.text()
+        )
+        if path:
+            self.albums_outdir.setText(path)
+
+    def _load_albums_preview(self) -> None:
+        from core.albums import load_album_list_file
+
+        path = Path(self.albums_list.text()).expanduser()
+        if not path.is_file():
+            self.albums_preview.setPlainText(f"No existe: {path}")
+            return
+        try:
+            entries = load_album_list_file(path)
+        except OSError as exc:
+            self.albums_preview.setPlainText(f"Error: {exc}")
+            return
+        lines = [f"{i:02d}. {a} — {alb}" for i, (a, alb) in enumerate(entries, 1)]
+        self.albums_preview.setPlainText(
+            f"{len(entries)} álbumes en {path.name}\n\n" + "\n".join(lines)
+        )
+
+    def _download_albums(self) -> None:
+        list_path = Path(self.albums_list.text()).expanduser()
+        if not list_path.is_file():
+            QMessageBox.warning(self, "Lista", f"No existe: {list_path}")
+            return
+        base = Path(self.albums_outdir.text()).expanduser()
+        bitrate = self.albums_bitrate.text().strip() or "256k"
+        self.append_log(f"--- Descargar álbumes desde {list_path} → {base} ---")
+        self._start_worker(run_download_albums(list_path, base, bitrate))
 
     # --- Prepare tab -------------------------------------------------------
     def _build_prepare_tab(self) -> QWidget:

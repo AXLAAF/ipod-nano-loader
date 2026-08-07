@@ -86,6 +86,20 @@ def build_manifest(
         if not albumartist and artists:
             albumartist = artists[0]
 
+        # Preferir track number del tag (álbumes); si no, índice del sorted glob.
+        track_nr = i
+        raw_tr = (
+            tags.get("track")
+            or tags.get("tracknumber")
+            or tags.get("track_number")
+            or ""
+        )
+        if raw_tr:
+            # "3/12" o "3"
+            num = str(raw_tr).split("/")[0].strip()
+            if num.isdigit() and int(num) > 0:
+                track_nr = int(num)
+
         row = "\t".join(
             [
                 str(path),
@@ -95,7 +109,7 @@ def build_manifest(
                 albumartist,
                 clean(tags.get("genre")),
                 str(ms),
-                str(i),
+                str(track_nr),
                 art,
             ]
         )

@@ -43,6 +43,22 @@ def run_download(queries: list[str], output_dir: Path, bitrate: str):
     return job
 
 
+def run_download_albums(list_path: Path, base_dir: Path | None, bitrate: str):
+    from core.albums import download_albums_from_list
+
+    def job(log, cancel_check):
+        return download_albums_from_list(
+            list_path,
+            base_dir=base_dir,
+            bitrate=bitrate,
+            log=log,
+            cancel_check=cancel_check,
+            prepare=True,
+        )
+
+    return job
+
+
 def run_prepare(folder: Path, force: bool):
     from core.prepare import prepare_folder
 
