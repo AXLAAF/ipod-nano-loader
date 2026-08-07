@@ -74,6 +74,17 @@ def run_dedupe_library(folder: Path):
     return job
 
 
+def run_reencode_ipod(folder: Path, bitrate: str = "256k"):
+    from core.download import reencode_folder_ipod_safe
+
+    def job(log, cancel_check):
+        return reencode_folder_ipod_safe(
+            folder, bitrate=bitrate, log=log, cancel_check=cancel_check
+        )
+
+    return job
+
+
 def run_sync(source: Path, playlist: str, replace: bool, collabs: str = "artists"):
     from core.sync import sync_folder
 

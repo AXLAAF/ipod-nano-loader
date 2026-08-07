@@ -122,6 +122,30 @@ def _search_queries(query: str) -> list[str]:
     return out
 
 
+def ipod_aac_args(bitrate: str) -> list[str]:
+    """Flags AAC compatibles con Nano 6G (sin PNS; 44.1 kHz stereo LC).
+
+    El AAC de ffmpeg activa PNS por defecto; el decodificador HW del Nano no lo
+    soporta bien y produce pitidos/zumbidos cortos (a menudo en un solo oído).
+    """
+    return [
+        "-c:a",
+        "aac",
+        "-b:a",
+        bitrate,
+        "-ar",
+        "44100",
+        "-ac",
+        "2",
+        "-profile:a",
+        "aac_low",
+        "-aac_pns",
+        "0",
+        "-movflags",
+        "+faststart",
+    ]
+
+
 def _ffmpeg_to_m4a(src: Path, dest: Path, bitrate: str) -> bool:
     result = subprocess.run(
         [
@@ -131,17 +155,64 @@ def _ffmpeg_to_m4a(src: Path, dest: Path, bitrate: str) -> bool:
             "error",
             "-i",
             str(src),
-            "-c:a",
-            "aac",
-            "-b:a",
-            bitrate,
             "-vn",
+            *ipod_aac_args(bitrate),
             str(dest),
         ],
         capture_output=True,
         text=True,
     )
     return result.returncode == 0 and dest.is_file() and dest.stat().st_size > 50_000
+
+
+def reencode_folder_ipod_safe(
+    folder: Path,
+    bitrate: str | None = None,
+    log: LogFn | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> tuple[int, int]:
+    """Re-codifica todos los .m4a de una carpeta a AAC-LC iPod-safe (in-place)."""
+    cfg = load_config()
+    bitrate = bitrate or cfg.get("bitrate", "256k")
+    files = sorted(folder.glob("*.m4a")) + sorted(folder.glob("*.M4A"))
+    # Dedup case-insensitive paths
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for path in files:
+        key = path.resolve()
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+
+    ok = 0
+    fail = 0
+    if log:
+        log(f"Re-encode iPod-safe: {len(unique)} archivos @ {bitrate}")
+    for path in unique:
+        if cancel_check and cancel_check():
+            if log:
+                log("Re-encode cancelado")
+            break
+        tmp = path.with_name(f".reenc_{path.stem}.m4a")
+        try:
+            if not _ffmpeg_to_m4a(path, tmp, bitrate):
+                fail += 1
+                tmp.unlink(missing_ok=True)
+                if log:
+                    log(f"FAIL re-encode: {path.name}")
+                continue
+            tmp.replace(path)
+            ok += 1
+            if log:
+                log(f"OK re-encode: {path.name}")
+        except OSError as exc:
+            fail += 1
+            tmp.unlink(missing_ok=True)
+            if log:
+                log(f"FAIL re-encode: {path.name} → {exc}")
+    if log:
+        log(f"Re-encode listo: ok={ok} fail={fail}")
+    return ok, fail
 
 
 def _find_download_product(output_dir: Path, stamp: int, before: float) -> Path | None:
@@ -199,8 +270,9 @@ def _run_ytdlp(
         "m4a",
         "--audio-quality",
         "0",
+        # Nano 6G: AAC-LC 44.1 kHz stereo, PNS off (evita pitidos/zumbidos).
         "--postprocessor-args",
-        f"ExtractAudio:-c:a aac -b:a {bitrate}",
+        "ExtractAudio:" + " ".join(ipod_aac_args(bitrate)),
         "--embed-thumbnail",
         "--embed-metadata",
         "--no-playlist",
@@ -331,17 +403,19 @@ def download_songs(
                 candidate = _find_download_product(output_dir, stamp, before)
 
             if candidate and candidate.is_file():
-                if candidate.suffix.lower() == ".m4a":
-                    downloaded = candidate
+                # Siempre pasar por ffmpeg iPod-safe: yt-dlp a veces copia un
+                # AAC de YouTube con PNS (pitidos en el Nano).
+                tmp_m4a = output_dir / f".dl_{stamp}_conv.m4a"
+                if _ffmpeg_to_m4a(candidate, tmp_m4a, bitrate):
+                    if candidate.resolve() != tmp_m4a.resolve():
+                        candidate.unlink(missing_ok=True)
+                    downloaded = tmp_m4a
                 else:
-                    tmp_m4a = output_dir / f".dl_{stamp}_conv.m4a"
-                    if _ffmpeg_to_m4a(candidate, tmp_m4a, bitrate):
+                    last_err = f"no se pudo convertir {candidate.suffix} a m4a iPod-safe"
+                    if candidate.resolve() != tmp_m4a.resolve():
                         candidate.unlink(missing_ok=True)
-                        downloaded = tmp_m4a
-                    else:
-                        last_err = f"no se pudo convertir {candidate.suffix} a m4a"
-                        candidate.unlink(missing_ok=True)
-                        continue
+                    tmp_m4a.unlink(missing_ok=True)
+                    continue
                 if log and (search_q != query or source != "youtube"):
                     log(f"  (vía {source}: {search_q})")
                 break

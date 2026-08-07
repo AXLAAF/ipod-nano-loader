@@ -42,6 +42,7 @@ from ui.workers import (
     run_download,
     run_eject,
     run_prepare,
+    run_reencode_ipod,
     run_repair,
     run_sync,
 )
@@ -484,7 +485,8 @@ class MainWindow(QMainWindow):
             _hint(
                 "TuneMyMusic / canciones.txt = título y artista. "
                 "Deezer = álbum, género y portada 240×240. "
-                "Si no hay Deezer, se usa la miniatura embebida recortada."
+                "Si no hay Deezer, se usa la miniatura embebida recortada. "
+                "Si oyes pitidos/zumbidos en el Nano: «Re-codificar AAC iPod»."
             )
         )
 
@@ -509,9 +511,15 @@ class MainWindow(QMainWindow):
         btn_audit.clicked.connect(self._audit_library)
         btn_dedupe = QPushButton("Quitar duplicados")
         btn_dedupe.clicked.connect(self._dedupe_library)
+        btn_reenc = QPushButton("Re-codificar AAC iPod")
+        btn_reenc.setToolTip(
+            "AAC-LC 44.1 kHz stereo sin PNS — quita pitidos del decoder del Nano"
+        )
+        btn_reenc.clicked.connect(self._reencode_ipod)
         row.addWidget(btn)
         row.addWidget(btn_audit)
         row.addWidget(btn_dedupe)
+        row.addWidget(btn_reenc)
         row.addStretch()
         v.addLayout(row)
         v.addStretch()
@@ -561,6 +569,25 @@ class MainWindow(QMainWindow):
             return
         self.append_log(f"--- Quitar duplicados {folder} ---")
         self._start_worker(run_dedupe_library(folder))
+
+    def _reencode_ipod(self) -> None:
+        folder = Path(self.prep_dir.text()).expanduser()
+        if not folder.is_dir():
+            QMessageBox.warning(self, "Carpeta", f"No existe: {folder}")
+            return
+        bitrate = self.cfg.get("bitrate", "256k")
+        ans = QMessageBox.question(
+            self,
+            "Re-codificar AAC iPod",
+            f"Se re-codificarán todos los .m4a de:\n{folder}\n\n"
+            f"AAC-LC {bitrate}, 44.1 kHz, stereo, sin PNS.\n"
+            "Los tags/portadas se pierden en el audio stream; vuelve a "
+            "«Preparar» después. ¿Continuar?",
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        self.append_log(f"--- Re-encode iPod-safe {folder} ---")
+        self._start_worker(run_reencode_ipod(folder, bitrate=bitrate))
 
     # --- Sync tab ----------------------------------------------------------
     def _build_sync_tab(self) -> QWidget:
