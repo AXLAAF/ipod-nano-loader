@@ -70,19 +70,31 @@ def _norm_key(s: str) -> str:
 
 
 def find_existing_m4a(output_dir: Path, query: str) -> Path | None:
-    """M4A ya descargado para esta query (nombre exacto o fuzzy)."""
+    """M4A ya descargado para esta query (nombre exacto o fuzzy).
+
+    También reconoce nombres de álbum con prefijo de pista:
+    «01 - Artista - Título.m4a».
+    """
     target = output_dir / f"{safe_filename(query)}.m4a"
     if target.is_file() and target.stat().st_size > 50_000:
         return target
     want = _norm_key(safe_filename(query))
     if not want:
         return None
+    # Sin número inicial por si el query viniera como "01 - Artista - Título"
+    want_bare = _norm_key(re.sub(r"^\d+\s+", "", want)).strip()
     best: Path | None = None
     for path in output_dir.glob("*.m4a"):
         if path.stat().st_size <= 50_000:
             continue
         got = _norm_key(path.stem)
-        if got == want or want in got or got in want:
+        got_bare = _norm_key(re.sub(r"^\d+\s+", "", got)).strip()
+        if (
+            got == want
+            or want in got
+            or got in want
+            or (want_bare and (got_bare == want_bare or want_bare in got_bare or got_bare in want_bare))
+        ):
             best = path
             break
     return best

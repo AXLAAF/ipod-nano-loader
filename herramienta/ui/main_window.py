@@ -39,6 +39,7 @@ from ui.workers import (
     LogWorker,
     run_audit_library,
     run_dedupe_library,
+    run_check_albums,
     run_download,
     run_download_albums,
     run_eject,
@@ -291,6 +292,7 @@ class MainWindow(QMainWindow):
         self.refresh_device()
 
     def _on_ok(self, result) -> None:
+        from core.albums import format_album_check_report
         from core.library_check import LibraryReport
 
         if isinstance(result, LibraryReport):
@@ -298,6 +300,16 @@ class MainWindow(QMainWindow):
             if hasattr(self, "verify_out"):
                 self.verify_out.setPlainText(text)
             self.append_log("Listo: auditoría de carpeta")
+        elif (
+            isinstance(result, list)
+            and result
+            and isinstance(result[0], dict)
+            and "state" in result[0]
+        ):
+            text = format_album_check_report(result)
+            if hasattr(self, "albums_preview"):
+                self.albums_preview.setPlainText(text)
+            self.append_log("Listo: comprobación de álbumes")
         else:
             self.append_log(f"Listo: {result!r}")
         self.refresh_device()
@@ -488,8 +500,8 @@ class MainWindow(QMainWindow):
             _hint(
                 "Lista «Artista - Álbum» (un álbum por línea). "
                 "Deezer aporta el tracklist; cada álbum va a su carpeta "
-                "bajo Albunes/ como «Artista - Álbum/01 - …m4a» con tags, "
-                "número de pista y portada. Luego sincroniza carpeta a carpeta."
+                "bajo Albunes/. Usa «Comprobar» para ver qué falta y "
+                "«Completar faltantes» para retomar sin rehacer lo ya bajado."
             )
         )
 
@@ -517,22 +529,34 @@ class MainWindow(QMainWindow):
         self.albums_preview = QPlainTextEdit()
         self.albums_preview.setReadOnly(True)
         self.albums_preview.setPlaceholderText(
-            "Carga la lista para ver los álbumes detectados…"
+            "Carga la lista o pulsa Comprobar para ver el estado…"
         )
-        self.albums_preview.setMaximumHeight(180)
+        self.albums_preview.setMaximumHeight(220)
         v.addWidget(self.albums_preview)
 
         row = QHBoxLayout()
         row.setSpacing(8)
         btn_load = QPushButton("Cargar lista")
         btn_load.clicked.connect(self._load_albums_preview)
-        btn_go = QPushButton("Descargar álbumes")
-        btn_go.setObjectName("primaryBtn")
+        btn_check = QPushButton("Comprobar")
+        btn_check.setToolTip(
+            "Compara cada álbum con Deezer y marca completos / parciales / faltantes"
+        )
+        btn_check.clicked.connect(self._check_albums)
+        btn_resume = QPushButton("Completar faltantes")
+        btn_resume.setObjectName("primaryBtn")
+        btn_resume.setToolTip(
+            "Solo descarga pistas que faltan; omite álbumes ya completos"
+        )
+        btn_resume.clicked.connect(self._resume_albums)
+        btn_go = QPushButton("Descargar todos")
         btn_go.clicked.connect(self._download_albums)
         btn_cancel = QPushButton("Cancelar")
         btn_cancel.setObjectName("dangerBtn")
         btn_cancel.clicked.connect(self._cancel_worker)
         row.addWidget(btn_load)
+        row.addWidget(btn_check)
+        row.addWidget(btn_resume)
         row.addWidget(btn_go)
         row.addWidget(btn_cancel)
         row.addStretch()
@@ -584,7 +608,32 @@ class MainWindow(QMainWindow):
         base = Path(self.albums_outdir.text()).expanduser()
         bitrate = self.albums_bitrate.text().strip() or "256k"
         self.append_log(f"--- Descargar álbumes desde {list_path} → {base} ---")
-        self._start_worker(run_download_albums(list_path, base, bitrate))
+        self._start_worker(
+            run_download_albums(list_path, base, bitrate, only_incomplete=False)
+        )
+
+    def _resume_albums(self) -> None:
+        list_path = Path(self.albums_list.text()).expanduser()
+        if not list_path.is_file():
+            QMessageBox.warning(self, "Lista", f"No existe: {list_path}")
+            return
+        base = Path(self.albums_outdir.text()).expanduser()
+        bitrate = self.albums_bitrate.text().strip() or "256k"
+        self.append_log(
+            f"--- Completar álbumes incompletos desde {list_path} → {base} ---"
+        )
+        self._start_worker(
+            run_download_albums(list_path, base, bitrate, only_incomplete=True)
+        )
+
+    def _check_albums(self) -> None:
+        list_path = Path(self.albums_list.text()).expanduser()
+        if not list_path.is_file():
+            QMessageBox.warning(self, "Lista", f"No existe: {list_path}")
+            return
+        base = Path(self.albums_outdir.text()).expanduser()
+        self.append_log(f"--- Comprobar álbumes {list_path} en {base} ---")
+        self._start_worker(run_check_albums(list_path, base))
 
     # --- Prepare tab -------------------------------------------------------
     def _build_prepare_tab(self) -> QWidget:

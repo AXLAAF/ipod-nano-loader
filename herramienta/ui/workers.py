@@ -43,7 +43,13 @@ def run_download(queries: list[str], output_dir: Path, bitrate: str):
     return job
 
 
-def run_download_albums(list_path: Path, base_dir: Path | None, bitrate: str):
+def run_download_albums(
+    list_path: Path,
+    base_dir: Path | None,
+    bitrate: str,
+    *,
+    only_incomplete: bool = False,
+):
     from core.albums import download_albums_from_list
 
     def job(log, cancel_check):
@@ -54,7 +60,25 @@ def run_download_albums(list_path: Path, base_dir: Path | None, bitrate: str):
             log=log,
             cancel_check=cancel_check,
             prepare=True,
+            only_incomplete=only_incomplete,
         )
+
+    return job
+
+
+def run_check_albums(list_path: Path, base_dir: Path | None):
+    from core.albums import check_albums_from_list, format_album_check_report
+
+    def job(log, cancel_check):
+        reports = check_albums_from_list(
+            list_path,
+            base_dir=base_dir,
+            log=log,
+            cancel_check=cancel_check,
+        )
+        text = format_album_check_report(reports)
+        log("--- Resumen comprobación ---\n" + text)
+        return reports
 
     return job
 

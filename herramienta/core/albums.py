@@ -463,6 +463,170 @@ def prepare_album_folder(
     return ok, fail
 
 
+def _resolve_album_entries(
+    entries: list[AlbumEntry] | Path | str,
+    base_dir: Path | None,
+) -> tuple[list[AlbumEntry], Path]:
+    from .config import load_config
+
+    cfg = load_config()
+    library = Path(cfg.get("library_dir", "~/Música")).expanduser()
+    if isinstance(entries, (str, Path)):
+        list_path = Path(entries).expanduser()
+        album_entries = load_album_list_file(list_path)
+        if base_dir is None:
+            base_dir = list_path.parent
+    else:
+        album_entries = list(entries)
+        if base_dir is None:
+            base_dir = library / "Albunes"
+    return album_entries, Path(base_dir).expanduser()
+
+
+def check_album(
+    artist: str,
+    album: str,
+    base_dir: Path,
+    *,
+    meta: dict | None = None,
+    log: LogFn | None = None,
+) -> dict:
+    """Compara tracklist Deezer vs M4A locales. No descarga."""
+    if meta is None:
+        meta = search_deezer_album(artist, album)
+    folder = base_dir / album_folder_name(artist, album)
+    if not meta or not meta.get("tracks"):
+        status = {
+            "artist": artist,
+            "album": album,
+            "folder": str(folder),
+            "state": "no_deezer",
+            "expected": 0,
+            "found": 0,
+            "missing": [],
+            "missing_queries": [],
+            "complete": False,
+        }
+        if log:
+            log(f"FAIL Deezer: {artist} — {album}")
+        return status
+
+    tracks = meta["tracks"]
+    missing: list[str] = []
+    missing_queries: list[str] = []
+    found = 0
+    for t in tracks:
+        tr_artist = t.get("artist") or meta.get("artist") or artist
+        query = f"{tr_artist} - {t['title']}"
+        if find_existing_m4a(folder, query) is not None:
+            found += 1
+        else:
+            label = f"{int(t['number']):02d}. {tr_artist} — {t['title']}"
+            missing.append(label)
+            missing_queries.append(query)
+
+    expected = len(tracks)
+    if not folder.is_dir() or found == 0:
+        state = "missing"
+    elif missing:
+        state = "partial"
+    else:
+        state = "complete"
+
+    status = {
+        "artist": artist,
+        "album": album,
+        "folder": str(folder),
+        "deezer_title": meta.get("title"),
+        "state": state,
+        "expected": expected,
+        "found": found,
+        "missing": missing,
+        "missing_queries": missing_queries,
+        "complete": state == "complete",
+        "meta": meta,
+    }
+    if log:
+        if state == "complete":
+            log(f"OK completo: {artist} — {album} ({found}/{expected})")
+        elif state == "partial":
+            log(
+                f"INCOMPLETO: {artist} — {album} ({found}/{expected}) "
+                f"faltan {len(missing)}"
+            )
+            for line in missing[:8]:
+                log(f"  · {line}")
+            if len(missing) > 8:
+                log(f"  · … y {len(missing) - 8} más")
+        else:
+            log(f"SIN DESCARGAR: {artist} — {album} (0/{expected})")
+    return status
+
+
+def check_albums_from_list(
+    entries: list[AlbumEntry] | Path | str,
+    base_dir: Path | None = None,
+    *,
+    log: LogFn | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> list[dict]:
+    """Audita todos los álbumes de la lista contra el disco local."""
+    album_entries, base_dir = _resolve_album_entries(entries, base_dir)
+    if log:
+        log(f"Comprobando {len(album_entries)} álbumes en {base_dir}")
+
+    reports: list[dict] = []
+    for artist, album in album_entries:
+        if cancel_check and cancel_check():
+            if log:
+                log("Comprobación cancelada")
+            break
+        reports.append(check_album(artist, album, base_dir, log=log))
+
+    complete = sum(1 for r in reports if r.get("state") == "complete")
+    partial = sum(1 for r in reports if r.get("state") == "partial")
+    missing = sum(1 for r in reports if r.get("state") == "missing")
+    fail = sum(1 for r in reports if r.get("state") == "no_deezer")
+    if log:
+        log(
+            f"Resumen: {complete} completos · {partial} incompletos · "
+            f"{missing} sin empezar · {fail} sin Deezer"
+        )
+    return reports
+
+
+def format_album_check_report(reports: list[dict]) -> str:
+    """Texto legible para la GUI / CLI."""
+    lines: list[str] = []
+    for r in reports:
+        state = r.get("state")
+        mark = {
+            "complete": "OK",
+            "partial": "PARCIAL",
+            "missing": "FALTA",
+            "no_deezer": "DEEZER",
+        }.get(state, "?")
+        lines.append(
+            f"[{mark}] {r.get('artist')} — {r.get('album')} "
+            f"({r.get('found', 0)}/{r.get('expected', 0)})"
+        )
+        for miss in (r.get("missing") or [])[:6]:
+            lines.append(f"     · {miss}")
+        extra = len(r.get("missing") or []) - 6
+        if extra > 0:
+            lines.append(f"     · … y {extra} más")
+    complete = sum(1 for r in reports if r.get("state") == "complete")
+    partial = sum(1 for r in reports if r.get("state") == "partial")
+    missing = sum(1 for r in reports if r.get("state") == "missing")
+    fail = sum(1 for r in reports if r.get("state") == "no_deezer")
+    lines.append("")
+    lines.append(
+        f"Total: {complete} completos · {partial} incompletos · "
+        f"{missing} sin empezar · {fail} sin Deezer"
+    )
+    return "\n".join(lines)
+
+
 def download_album(
     artist: str,
     album: str,
@@ -472,11 +636,16 @@ def download_album(
     log: LogFn | None = None,
     cancel_check: Callable[[], bool] | None = None,
     prepare: bool = True,
+    skip_if_complete: bool = False,
+    status: dict | None = None,
 ) -> dict:
     """Descarga un álbum a base_dir/<Artista - Álbum>/."""
     if log:
         log(f"--- Álbum: {artist} — {album} ---")
-    meta = search_deezer_album(artist, album)
+
+    if status is None:
+        status = check_album(artist, album, base_dir, log=None)
+    meta = status.get("meta") or search_deezer_album(artist, album)
     if not meta or not meta.get("tracks"):
         if log:
             log(f"FAIL: sin tracklist Deezer para {artist} — {album}")
@@ -490,26 +659,56 @@ def download_album(
     if log:
         log(
             f"Deezer: «{meta['title']}» — {meta['artist']} "
-            f"({len(tracks)} pistas, id={meta['id']})"
+            f"({len(tracks)} pistas, id={meta['id']}) "
+            f"[{status.get('found', 0)}/{status.get('expected', len(tracks))} en disco]"
         )
 
-    # Export para prepare/download: Artista - Título
+    if skip_if_complete and status.get("complete"):
+        if log:
+            log(f"YA COMPLETO: {folder.name} — se omite")
+        return {
+            "ok": True,
+            "artist": artist,
+            "album": album,
+            "folder": str(folder),
+            "deezer_title": meta.get("title"),
+            "tracks": len(tracks),
+            "downloaded_ok": status.get("found", 0),
+            "downloaded_fail": 0,
+            "prepare_ok": 0,
+            "prepare_fail": 0,
+            "skipped_complete": True,
+        }
+
+    # Export completo para Preparar
     lines: list[str] = []
     for t in tracks:
         tr_artist = t.get("artist") or meta.get("artist") or artist
         lines.append(f"{tr_artist} - {t['title']}")
-    export_path = folder / "canciones.txt"
-    export_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (folder / "canciones.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    # Descarga (reutiliza pipeline iPod-safe; omite las que ya existen)
-    queries = list(lines)
-    ok_dl, fail_dl = download_songs(
-        queries,
-        folder,
-        bitrate=bitrate,
-        log=log,
-        cancel_check=cancel_check,
-    )
+    # Solo pedir a yt-dlp lo que falte (resume)
+    missing_queries = list(status.get("missing_queries") or [])
+    if not missing_queries:
+        # Recheck por si el status venía stale
+        status = check_album(artist, album, base_dir, meta=meta, log=None)
+        missing_queries = list(status.get("missing_queries") or [])
+
+    ok_dl = status.get("found", 0)
+    fail_dl = 0
+    if missing_queries:
+        if log:
+            log(f"Descargando faltantes: {len(missing_queries)} pistas")
+        got, fail_dl = download_songs(
+            missing_queries,
+            folder,
+            bitrate=bitrate,
+            log=log,
+            cancel_check=cancel_check,
+        )
+        ok_dl = got
+    elif log:
+        log("Nada que descargar (todas las pistas ya están)")
 
     # Renombra a NN - Artista - Título.m4a cuando se pueda mapear
     for t in tracks:
@@ -524,6 +723,9 @@ def download_album(
             if not target.exists():
                 existing.rename(target)
 
+    # Estado final post-descarga
+    final = check_album(artist, album, base_dir, meta=meta, log=None)
+
     prep_ok = prep_fail = 0
     if prepare and (not cancel_check or not cancel_check()):
         if log:
@@ -531,21 +733,25 @@ def download_album(
         prep_ok, prep_fail = prepare_album_folder(folder, meta=meta, log=log)
 
     result = {
-        "ok": fail_dl == 0 and prep_fail == 0,
+        "ok": final.get("complete", False) and prep_fail == 0,
         "artist": artist,
         "album": album,
         "folder": str(folder),
         "deezer_title": meta.get("title"),
         "tracks": len(tracks),
+        "found": final.get("found", 0),
+        "expected": final.get("expected", len(tracks)),
         "downloaded_ok": ok_dl,
         "downloaded_fail": fail_dl,
         "prepare_ok": prep_ok,
         "prepare_fail": prep_fail,
+        "skipped_complete": False,
     }
     if log:
         log(
-            f"Listo álbum: {folder.name} — dl=({ok_dl},{fail_dl}) "
-            f"prep=({prep_ok},{prep_fail})"
+            f"Listo álbum: {folder.name} — "
+            f"{result['found']}/{result['expected']} en disco · "
+            f"dl_fail={fail_dl} prep=({prep_ok},{prep_fail})"
         )
     return result
 
@@ -558,30 +764,19 @@ def download_albums_from_list(
     log: LogFn | None = None,
     cancel_check: Callable[[], bool] | None = None,
     prepare: bool = True,
+    only_incomplete: bool = False,
 ) -> list[dict]:
-    """Descarga varios álbumes. `entries` puede ser lista o ruta a .txt."""
+    """Descarga varios álbumes. Con only_incomplete=True solo completa faltantes."""
     from .config import load_config
 
     cfg = load_config()
     bitrate = bitrate or cfg.get("bitrate", "256k")
-    library = Path(cfg.get("library_dir", "~/Música")).expanduser()
-
-    list_path: Path | None = None
-    if isinstance(entries, (str, Path)):
-        list_path = Path(entries).expanduser()
-        album_entries = load_album_list_file(list_path)
-        if base_dir is None:
-            base_dir = list_path.parent
-    else:
-        album_entries = list(entries)
-        if base_dir is None:
-            base_dir = library / "Albunes"
-
-    base_dir = Path(base_dir).expanduser()
+    album_entries, base_dir = _resolve_album_entries(entries, base_dir)
     base_dir.mkdir(parents=True, exist_ok=True)
 
     if log:
-        log(f"Álbumes a descargar: {len(album_entries)} → {base_dir}")
+        mode = "completar faltantes" if only_incomplete else "descargar/actualizar"
+        log(f"Álbumes ({mode}): {len(album_entries)} → {base_dir}")
 
     results: list[dict] = []
     for artist, album in album_entries:
@@ -589,6 +784,27 @@ def download_albums_from_list(
             if log:
                 log("Descarga de álbumes cancelada")
             break
+        status = check_album(artist, album, base_dir, log=None)
+        if only_incomplete and status.get("complete"):
+            if log:
+                log(f"YA COMPLETO: {artist} — {album}")
+            results.append(
+                {
+                    "ok": True,
+                    "artist": artist,
+                    "album": album,
+                    "folder": status.get("folder"),
+                    "tracks": status.get("expected", 0),
+                    "found": status.get("found", 0),
+                    "expected": status.get("expected", 0),
+                    "downloaded_ok": 0,
+                    "downloaded_fail": 0,
+                    "prepare_ok": 0,
+                    "prepare_fail": 0,
+                    "skipped_complete": True,
+                }
+            )
+            continue
         results.append(
             download_album(
                 artist,
@@ -598,9 +814,12 @@ def download_albums_from_list(
                 log=log,
                 cancel_check=cancel_check,
                 prepare=prepare,
+                skip_if_complete=only_incomplete,
+                status=status,
             )
         )
     ok_n = sum(1 for r in results if r.get("ok"))
+    skipped = sum(1 for r in results if r.get("skipped_complete"))
     if log:
-        log(f"Álbumes terminados: {ok_n}/{len(results)} OK")
+        log(f"Álbumes terminados: {ok_n}/{len(results)} OK ({skipped} ya completos)")
     return results
