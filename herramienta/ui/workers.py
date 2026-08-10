@@ -67,18 +67,19 @@ def run_download_albums(
 
 
 def run_check_albums(list_path: Path, base_dir: Path | None):
-    from core.albums import check_albums_from_list, format_album_check_report
+    from core.albums import check_albums_from_list, format_album_verify_report
 
     def job(log, cancel_check):
-        reports = check_albums_from_list(
+        report = check_albums_from_list(
             list_path,
             base_dir=base_dir,
             log=log,
             cancel_check=cancel_check,
+            deep=True,
         )
-        text = format_album_check_report(reports)
-        log("--- Resumen comprobación ---\n" + text)
-        return reports
+        text = format_album_verify_report(report)
+        log("--- Resumen verificación ---\n" + text)
+        return report
 
     return job
 

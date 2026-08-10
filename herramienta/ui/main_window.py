@@ -300,6 +300,11 @@ class MainWindow(QMainWindow):
             if hasattr(self, "verify_out"):
                 self.verify_out.setPlainText(text)
             self.append_log("Listo: auditoría de carpeta")
+        elif isinstance(result, dict) and result.get("kind") == "album_verify":
+            text = format_album_check_report(result)
+            if hasattr(self, "albums_preview"):
+                self.albums_preview.setPlainText(text)
+            self.append_log("Listo: verificación de álbumes")
         elif (
             isinstance(result, list)
             and result
@@ -309,7 +314,7 @@ class MainWindow(QMainWindow):
             text = format_album_check_report(result)
             if hasattr(self, "albums_preview"):
                 self.albums_preview.setPlainText(text)
-            self.append_log("Listo: comprobación de álbumes")
+            self.append_log("Listo: verificación de álbumes")
         else:
             self.append_log(f"Listo: {result!r}")
         self.refresh_device()
@@ -500,8 +505,9 @@ class MainWindow(QMainWindow):
             _hint(
                 "Lista «Artista - Álbum» (un álbum por línea). "
                 "Deezer aporta el tracklist; cada álbum va a su carpeta "
-                "bajo Albunes/. Usa «Comprobar» para ver qué falta y "
-                "«Completar faltantes» para retomar sin rehacer lo ya bajado."
+                "bajo Albunes/. «Verificar» revisa faltantes, duplicados, "
+                "tags/portadas y carpetas huérfanas; «Completar faltantes» "
+                "retoma sin rehacer lo ya bajado."
             )
         )
 
@@ -538,9 +544,10 @@ class MainWindow(QMainWindow):
         row.setSpacing(8)
         btn_load = QPushButton("Cargar lista")
         btn_load.clicked.connect(self._load_albums_preview)
-        btn_check = QPushButton("Comprobar")
+        btn_check = QPushButton("Verificar")
         btn_check.setToolTip(
-            "Compara cada álbum con Deezer y marca completos / parciales / faltantes"
+            "Completitud Deezer, duplicados en lista, pistas repetidas, "
+            "tags/portadas, archivos pequeños y carpetas huérfanas"
         )
         btn_check.clicked.connect(self._check_albums)
         btn_resume = QPushButton("Completar faltantes")
@@ -632,7 +639,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Lista", f"No existe: {list_path}")
             return
         base = Path(self.albums_outdir.text()).expanduser()
-        self.append_log(f"--- Comprobar álbumes {list_path} en {base} ---")
+        self.append_log(f"--- Verificar álbumes {list_path} en {base} ---")
         self._start_worker(run_check_albums(list_path, base))
 
     # --- Prepare tab -------------------------------------------------------

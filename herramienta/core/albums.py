@@ -563,42 +563,313 @@ def check_album(
     return status
 
 
+def _album_key(artist: str, album: str) -> str:
+    # _norm_full conserva "Vol. 1" / "Vol. 2"; _norm borra paréntesis y los iguala.
+    return f"{_norm(artist)}|{_norm_full(album)}"
+
+
+def _find_list_duplicates(entries: list[AlbumEntry]) -> list[dict]:
+    """Álbumes repetidos o casi repetidos en el .txt."""
+    by_key: dict[str, list[tuple[int, str, str]]] = {}
+    for i, (artist, album) in enumerate(entries, 1):
+        by_key.setdefault(_album_key(artist, album), []).append((i, artist, album))
+
+    dups: list[dict] = []
+    for key, rows in by_key.items():
+        if len(rows) > 1:
+            dups.append(
+                {
+                    "kind": "lista_duplicado",
+                    "detail": "Misma entrada repetida en la lista",
+                    "items": [f"L{n}: {a} — {alb}" for n, a, alb in rows],
+                }
+            )
+
+    def _album_core(name: str) -> str:
+        s = _norm_full(name)
+        s = re.sub(r"\b(ep|single|deluxe|remaster(?:ed)?|edition)\b", " ", s)
+        s = re.sub(r"\bvol\.?\s*\d+(?:\s+\d+)*\b", " ", s)
+        return re.sub(r"\s+", " ", s).strip()
+
+    def _vols(name: str) -> set[int]:
+        return {int(x) for x in re.findall(r"\bvol\.?\s*(\d+)\b", _norm_full(name))}
+
+    def _is_combined_vols(name: str) -> bool:
+        return _want_combined_vols(name) or len(_vols(name)) >= 2
+
+    # Casi-duplicados: mismo artista y solape real (no Vol.1 vs Vol.2 distintos)
+    for i, (a1, alb1) in enumerate(entries):
+        for j, (a2, alb2) in enumerate(entries):
+            if j <= i:
+                continue
+            if _norm(a1) != _norm(a2):
+                continue
+            if _album_key(a1, alb1) == _album_key(a2, alb2):
+                continue
+            n1, n2 = _norm_full(alb1), _norm_full(alb2)
+            c1, c2 = _album_core(alb1), _album_core(alb2)
+            v1, v2 = _vols(alb1), _vols(alb2)
+            # Vol.1 vs Vol.2 (sin combo) = releases distintas, no solape
+            if v1 and v2 and v1.isdisjoint(v2) and not (
+                _is_combined_vols(alb1) or _is_combined_vols(alb2)
+            ):
+                continue
+            overlap = False
+            if n1 and n2 and (n1 in n2 or n2 in n1):
+                overlap = True
+            elif c1 and c2 and len(c1) >= 6 and (c1 == c2 or c1 in c2 or c2 in c1):
+                # Solo si comparten volumen o uno es el combo 1&2
+                if not v1 or not v2 or not v1.isdisjoint(v2) or (
+                    _is_combined_vols(alb1) or _is_combined_vols(alb2)
+                ):
+                    overlap = True
+            if overlap:
+                dups.append(
+                    {
+                        "kind": "lista_solapado",
+                        "detail": "Álbumes solapados (mismo núcleo / uno contiene al otro)",
+                        "items": [
+                            f"L{i+1}: {a1} — {alb1}",
+                            f"L{j+1}: {a2} — {alb2}",
+                        ],
+                    }
+                )
+    return dups
+
+
+def _folder_quality(folder: Path, expected: int) -> dict:
+    """Checks locales sin Deezer: tamaño, extras, gaps NN, tags básicos."""
+    from .library_check import _read_tags, is_official_cover, list_audio
+
+    files = list_audio(folder)
+    tiny = [p.name for p in files if p.stat().st_size <= 50_000]
+    nums: list[int] = []
+    title_groups: dict[str, list[str]] = {}
+    bad_tags = 0
+    bad_covers = 0
+    no_tracknum = 0
+    for path in files:
+        m = re.match(r"^(\d+)\s*[-.)]", path.stem)
+        if m:
+            nums.append(int(m.group(1)))
+        tags = _read_tags(path)
+        title = (tags.get("title") or "").strip()
+        album = (tags.get("album") or "").strip()
+        albumartist = (
+            tags.get("album_artist") or tags.get("albumartist") or ""
+        ).strip()
+        genre = (tags.get("genre") or "").strip()
+        track = tags.get("track") or tags.get("tracknumber") or ""
+        if not title or not album or not albumartist or not genre or genre.lower() == "music":
+            bad_tags += 1
+        if not str(track).strip():
+            no_tracknum += 1
+        if title:
+            title_groups.setdefault(title.casefold(), []).append(path.name)
+        try:
+            if not is_official_cover(path):
+                bad_covers += 1
+        except Exception:
+            bad_covers += 1
+
+    dup_tracks = [
+        f"{title} ×{len(names)}"
+        for title, names in title_groups.items()
+        if len(names) > 1 and title
+    ]
+    gaps: list[int] = []
+    if nums and expected > 0:
+        have = set(nums)
+        gaps = [n for n in range(1, expected + 1) if n not in have]
+
+    return {
+        "files": len(files),
+        "tiny": tiny,
+        "dup_tracks": dup_tracks,
+        "bad_tags": bad_tags,
+        "bad_covers": bad_covers,
+        "no_tracknum": no_tracknum,
+        "track_gaps": gaps,
+        "extra_files": max(0, len(files) - expected) if expected else 0,
+    }
+
+
 def check_albums_from_list(
     entries: list[AlbumEntry] | Path | str,
     base_dir: Path | None = None,
     *,
     log: LogFn | None = None,
     cancel_check: Callable[[], bool] | None = None,
-) -> list[dict]:
-    """Audita todos los álbumes de la lista contra el disco local."""
+    deep: bool = True,
+) -> dict:
+    """Verificación completa de la colección de álbumes.
+
+    Incluye: completitud Deezer, duplicados en lista, carpetas huérfanas,
+    pistas duplicadas, tags/portadas y archivos corruptos/pequeños.
+    """
     album_entries, base_dir = _resolve_album_entries(entries, base_dir)
     if log:
-        log(f"Comprobando {len(album_entries)} álbumes en {base_dir}")
+        log(f"Verificando {len(album_entries)} álbumes en {base_dir}")
+
+    collection_issues = _find_list_duplicates(album_entries)
+
+    # Colisiones de nombre de carpeta
+    folder_map: dict[str, list[str]] = {}
+    for artist, album in album_entries:
+        fname = album_folder_name(artist, album)
+        folder_map.setdefault(fname, []).append(f"{artist} — {album}")
+    for fname, items in folder_map.items():
+        if len(items) > 1:
+            collection_issues.append(
+                {
+                    "kind": "carpeta_colision",
+                    "detail": f"Varias entradas → misma carpeta «{fname}»",
+                    "items": items,
+                }
+            )
 
     reports: list[dict] = []
+    expected_folders: set[str] = set()
     for artist, album in album_entries:
         if cancel_check and cancel_check():
             if log:
-                log("Comprobación cancelada")
+                log("Verificación cancelada")
             break
-        reports.append(check_album(artist, album, base_dir, log=log))
+        status = check_album(artist, album, base_dir, log=log)
+        folder = Path(status["folder"])
+        expected_folders.add(folder.name)
+        quality: dict = {}
+        if deep and folder.is_dir() and status.get("found", 0) > 0:
+            if log:
+                log(f"  calidad local: {folder.name}")
+            quality = _folder_quality(folder, int(status.get("expected") or 0))
+            status["quality"] = quality
+            # Subir problemas a issues del álbum
+            album_issues: list[str] = []
+            if quality.get("tiny"):
+                album_issues.append(
+                    f"{len(quality['tiny'])} archivo(s) muy pequeños/corruptos"
+                )
+            if quality.get("dup_tracks"):
+                album_issues.append(
+                    f"pistas duplicadas: {', '.join(quality['dup_tracks'][:4])}"
+                )
+            if quality.get("bad_covers"):
+                album_issues.append(
+                    f"{quality['bad_covers']} portada(s) ≠ Deezer 240×240"
+                )
+            if quality.get("bad_tags"):
+                album_issues.append(f"{quality['bad_tags']} con tags incompletos")
+            if quality.get("no_tracknum"):
+                album_issues.append(
+                    f"{quality['no_tracknum']} sin número de pista en tags"
+                )
+            if quality.get("track_gaps"):
+                gaps = quality["track_gaps"][:8]
+                album_issues.append(f"faltan NN en disco: {gaps}")
+            if quality.get("extra_files"):
+                album_issues.append(
+                    f"{quality['extra_files']} archivo(s) de más vs Deezer"
+                )
+            status["issues"] = album_issues
+            for msg in album_issues:
+                if log:
+                    log(f"  ⚠ {msg}")
+        else:
+            status["quality"] = quality
+            status["issues"] = []
+        reports.append(status)
+
+    # Carpetas huérfanas (en disco pero no en la lista)
+    orphans: list[str] = []
+    if base_dir.is_dir():
+        for path in sorted(base_dir.iterdir()):
+            if not path.is_dir() or path.name.startswith("."):
+                continue
+            if path.name not in expected_folders:
+                n_m4a = len(list(path.glob("*.m4a"))) + len(list(path.glob("*.M4A")))
+                orphans.append(f"{path.name} ({n_m4a} m4a)")
+    if orphans:
+        collection_issues.append(
+            {
+                "kind": "huerfano",
+                "detail": "Carpetas en disco que no están en la lista",
+                "items": orphans,
+            }
+        )
+        if log:
+            log(f"Huérfanas: {len(orphans)}")
 
     complete = sum(1 for r in reports if r.get("state") == "complete")
     partial = sum(1 for r in reports if r.get("state") == "partial")
     missing = sum(1 for r in reports if r.get("state") == "missing")
     fail = sum(1 for r in reports if r.get("state") == "no_deezer")
+    quality_problems = sum(1 for r in reports if r.get("issues"))
+
+    summary = {
+        "kind": "album_verify",
+        "base_dir": str(base_dir),
+        "albums": reports,
+        "collection_issues": collection_issues,
+        "counts": {
+            "complete": complete,
+            "partial": partial,
+            "missing": missing,
+            "no_deezer": fail,
+            "quality_problems": quality_problems,
+            "collection_issues": len(collection_issues),
+        },
+    }
     if log:
         log(
             f"Resumen: {complete} completos · {partial} incompletos · "
-            f"{missing} sin empezar · {fail} sin Deezer"
+            f"{missing} sin empezar · {fail} sin Deezer · "
+            f"{quality_problems} con avisos de calidad · "
+            f"{len(collection_issues)} aviso(s) de colección"
         )
-    return reports
+    return summary
 
 
-def format_album_check_report(reports: list[dict]) -> str:
-    """Texto legible para la GUI / CLI."""
+def format_album_check_report(reports: list[dict] | dict) -> str:
+    """Texto legible para la GUI / CLI (acepta lista vieja o dict verify)."""
+    if isinstance(reports, dict) and reports.get("kind") == "album_verify":
+        return format_album_verify_report(reports)
+    # Compat: lista de status por álbum
+    return format_album_verify_report(
+        {
+            "kind": "album_verify",
+            "base_dir": "",
+            "albums": reports,
+            "collection_issues": [],
+            "counts": {},
+        }
+    )
+
+
+def format_album_verify_report(report: dict, max_issues: int = 60) -> str:
+    """Formato completo de verificación de álbumes."""
+    albums = list(report.get("albums") or [])
+    collection = list(report.get("collection_issues") or [])
+    counts = report.get("counts") or {}
     lines: list[str] = []
-    for r in reports:
+    base = report.get("base_dir") or ""
+    if base:
+        lines.append(f"Base: {base}")
+        lines.append("")
+
+    if collection:
+        lines.append("=== Colección / lista ===")
+        for issue in collection:
+            lines.append(f"[{issue.get('kind')}] {issue.get('detail')}")
+            for item in (issue.get("items") or [])[:12]:
+                lines.append(f"     · {item}")
+            extra = len(issue.get("items") or []) - 12
+            if extra > 0:
+                lines.append(f"     · … y {extra} más")
+        lines.append("")
+
+    lines.append("=== Por álbum ===")
+    for r in albums:
         state = r.get("state")
         mark = {
             "complete": "OK",
@@ -606,24 +877,58 @@ def format_album_check_report(reports: list[dict]) -> str:
             "missing": "FALTA",
             "no_deezer": "DEEZER",
         }.get(state, "?")
+        q_flag = " ⚠" if r.get("issues") else ""
         lines.append(
-            f"[{mark}] {r.get('artist')} — {r.get('album')} "
+            f"[{mark}]{q_flag} {r.get('artist')} — {r.get('album')} "
             f"({r.get('found', 0)}/{r.get('expected', 0)})"
         )
-        for miss in (r.get("missing") or [])[:6]:
-            lines.append(f"     · {miss}")
-        extra = len(r.get("missing") or []) - 6
-        if extra > 0:
-            lines.append(f"     · … y {extra} más")
-    complete = sum(1 for r in reports if r.get("state") == "complete")
-    partial = sum(1 for r in reports if r.get("state") == "partial")
-    missing = sum(1 for r in reports if r.get("state") == "missing")
-    fail = sum(1 for r in reports if r.get("state") == "no_deezer")
+        for miss in (r.get("missing") or [])[:5]:
+            lines.append(f"     falta: {miss}")
+        extra_m = len(r.get("missing") or []) - 5
+        if extra_m > 0:
+            lines.append(f"     falta: … y {extra_m} más")
+        for msg in (r.get("issues") or [])[:6]:
+            lines.append(f"     ⚠ {msg}")
+        tiny = (r.get("quality") or {}).get("tiny") or []
+        for name in tiny[:4]:
+            lines.append(f"     ⚠ archivo pequeño: {name}")
+
+    complete = counts.get("complete", sum(1 for r in albums if r.get("state") == "complete"))
+    partial = counts.get("partial", sum(1 for r in albums if r.get("state") == "partial"))
+    missing = counts.get("missing", sum(1 for r in albums if r.get("state") == "missing"))
+    fail = counts.get("no_deezer", sum(1 for r in albums if r.get("state") == "no_deezer"))
+    qprob = counts.get("quality_problems", sum(1 for r in albums if r.get("issues")))
     lines.append("")
     lines.append(
         f"Total: {complete} completos · {partial} incompletos · "
         f"{missing} sin empezar · {fail} sin Deezer"
     )
+    lines.append(
+        f"Calidad: {qprob} álbum(es) con avisos · "
+        f"{len(collection)} aviso(s) de colección "
+        f"(duplicados/solapes/huérfanas)"
+    )
+    ok = (
+        partial == 0
+        and missing == 0
+        and fail == 0
+        and qprob == 0
+        and not any(
+            i.get("kind") in ("lista_duplicado", "carpeta_colision") for i in collection
+        )
+    )
+    lines.append("RESULTADO: " + ("OK" if ok else "HAY PROBLEMAS"))
+    if not ok:
+        lines.append("")
+        lines.append(
+            "Sugerencias: Completar faltantes · Preparar álbum · "
+            "revisar duplicados en la lista · quitar carpetas huérfanas si sobran"
+        )
+    # Evitar reportes enormes en preview
+    if len(lines) > max_issues + 40:
+        head = lines[: max_issues + 30]
+        head.append(f"… ({len(lines) - len(head)} líneas más en el log)")
+        return "\n".join(head)
     return "\n".join(lines)
 
 

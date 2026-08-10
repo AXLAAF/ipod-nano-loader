@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
 from core.albums import (
     check_albums_from_list,
     download_albums_from_list,
-    format_album_check_report,
+    format_album_verify_report,
 )
 from core.config import load_config
 
@@ -40,8 +40,9 @@ def main() -> int:
     ap.add_argument("--skip-prepare", action="store_true")
     ap.add_argument(
         "--check",
+        "--verify",
         action="store_true",
-        help="Solo comprobar qué álbumes están incompletos (no descarga)",
+        help="Verificar colección: faltantes, duplicados, tags, huérfanas (no descarga)",
     )
     ap.add_argument(
         "--resume",
@@ -58,12 +59,17 @@ def main() -> int:
     out = Path(args.out).expanduser() if args.out else None
 
     if args.check:
-        reports = check_albums_from_list(lista, base_dir=out, log=print)
-        print("\n" + format_album_check_report(reports))
-        incomplete = sum(
-            1 for r in reports if r.get("state") in ("partial", "missing", "no_deezer")
+        report = check_albums_from_list(lista, base_dir=out, log=print, deep=True)
+        print("\n" + format_album_verify_report(report))
+        counts = report.get("counts") or {}
+        problems = (
+            counts.get("partial", 0)
+            + counts.get("missing", 0)
+            + counts.get("no_deezer", 0)
+            + counts.get("quality_problems", 0)
+            + counts.get("collection_issues", 0)
         )
-        return 0 if incomplete == 0 else 2
+        return 0 if problems == 0 else 2
 
     results = download_albums_from_list(
         lista,
