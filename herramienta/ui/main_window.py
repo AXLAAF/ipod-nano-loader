@@ -43,6 +43,7 @@ from ui.workers import (
     run_download,
     run_download_albums,
     run_eject,
+    run_spotify_download,
     run_prepare,
     run_reencode_ipod,
     run_repair,
@@ -416,8 +417,9 @@ class MainWindow(QMainWindow):
         v.addWidget(_section_title("Descargar"))
         v.addWidget(
             _hint(
-                "Una búsqueda por línea. Guarda como «Artista - Título.m4a» "
-                "(no el título largo de YouTube)."
+                "Lista «Artista - Título» o un link de Spotify (playlist/álbum). "
+                "Playlists → ~/Música/Playlist/<nombre>/ · "
+                "Álbumes Spotify → ~/Música/Albunes/…"
             )
         )
 
@@ -429,6 +431,11 @@ class MainWindow(QMainWindow):
         form.addRow("Carpeta destino", _path_row(self.dl_outdir, self._browse_dl_out))
         self.dl_bitrate = QLineEdit(self.cfg.get("bitrate", "256k"))
         form.addRow("Bitrate AAC", self.dl_bitrate)
+        self.dl_spotify = QLineEdit("")
+        self.dl_spotify.setPlaceholderText(
+            "https://open.spotify.com/playlist/…  o  /album/…"
+        )
+        form.addRow("Link Spotify", self.dl_spotify)
         v.addLayout(form)
 
         self.dl_list = QPlainTextEdit()
@@ -446,13 +453,20 @@ class MainWindow(QMainWindow):
         row.setSpacing(8)
         btn_file = QPushButton("Cargar lista")
         btn_file.clicked.connect(self._load_list_file)
-        btn_dl = QPushButton("Descargar con yt-dlp")
-        btn_dl.setObjectName("primaryBtn")
+        btn_sp = QPushButton("Descargar Spotify")
+        btn_sp.setObjectName("primaryBtn")
+        btn_sp.setToolTip(
+            "Resuelve la playlist/álbum en Spotify y descarga AAC iPod-safe. "
+            "Requiere spotify_client_id/secret en config.json"
+        )
+        btn_sp.clicked.connect(self._download_spotify)
+        btn_dl = QPushButton("Descargar lista")
         btn_dl.clicked.connect(self._download)
         btn_cancel = QPushButton("Cancelar")
         btn_cancel.setObjectName("dangerBtn")
         btn_cancel.clicked.connect(self._cancel_worker)
         row.addWidget(btn_file)
+        row.addWidget(btn_sp)
         row.addWidget(btn_dl)
         row.addWidget(btn_cancel)
         row.addStretch()
@@ -480,13 +494,60 @@ class MainWindow(QMainWindow):
         self.append_log(f"Cargadas {len(songs)} entradas desde {path}")
 
     def _download(self) -> None:
+        # Si pegaron un link de Spotify en la lista o en el campo, enrutar ahí.
+        spotify_url = (self.dl_spotify.text() or "").strip()
+        if not spotify_url:
+            for line in self.dl_list.toPlainText().splitlines():
+                from core.spotify import looks_like_spotify_url
+
+                if looks_like_spotify_url(line):
+                    spotify_url = line.strip()
+                    break
+        if spotify_url:
+            self.dl_spotify.setText(spotify_url)
+            self._download_spotify()
+            return
         queries = parse_song_list(self.dl_list.toPlainText())
         if not queries:
-            QMessageBox.information(self, "Lista vacía", "Pega al menos una canción.")
+            QMessageBox.information(
+                self,
+                "Lista vacía",
+                "Pega canciones (Artista - Título) o un link de Spotify.",
+            )
             return
         out = Path(self.dl_outdir.text()).expanduser()
         self.append_log(f"--- Descargar {len(queries)} → {out} ---")
         self._start_worker(run_download(queries, out, self.dl_bitrate.text().strip()))
+
+    def _download_spotify(self) -> None:
+        url = (self.dl_spotify.text() or "").strip()
+        if not url:
+            for line in self.dl_list.toPlainText().splitlines():
+                from core.spotify import looks_like_spotify_url
+
+                if looks_like_spotify_url(line):
+                    url = line.strip()
+                    break
+        if not url:
+            QMessageBox.information(
+                self,
+                "Spotify",
+                "Pega un link de playlist o álbum de Spotify "
+                "(open.spotify.com/playlist/… o /album/…).",
+            )
+            return
+        from core.spotify import looks_like_spotify_url
+
+        if not looks_like_spotify_url(url):
+            QMessageBox.warning(self, "Spotify", f"URL no reconocida:\n{url}")
+            return
+        bitrate = (
+            self.dl_bitrate.text().strip()
+            if hasattr(self, "dl_bitrate")
+            else self.cfg.get("bitrate", "256k")
+        )
+        self.append_log(f"--- Spotify → descarga: {url} ---")
+        self._start_worker(run_spotify_download(url, bitrate))
 
     def _cancel_worker(self) -> None:
         if self._worker and self._worker.isRunning():
@@ -503,11 +564,10 @@ class MainWindow(QMainWindow):
         v.addWidget(_section_title("Álbumes"))
         v.addWidget(
             _hint(
-                "Lista «Artista - Álbum» (un álbum por línea). "
-                "Deezer aporta el tracklist; cada álbum va a su carpeta "
-                "bajo Albunes/. «Verificar» revisa faltantes, duplicados, "
-                "tags/portadas y carpetas huérfanas; «Completar faltantes» "
-                "retoma sin rehacer lo ya bajado."
+                "Lista «Artista - Álbum» o link Spotify de álbum/playlist. "
+                "Álbumes → ~/Música/Albunes/ · Playlists → ~/Música/Playlist/. "
+                "«Verificar» revisa faltantes/duplicados; "
+                "«Completar faltantes» retoma sin rehacer lo ya bajado."
             )
         )
 
@@ -530,6 +590,11 @@ class MainWindow(QMainWindow):
         )
         self.albums_bitrate = QLineEdit(self.cfg.get("bitrate", "256k"))
         form.addRow("Bitrate AAC", self.albums_bitrate)
+        self.albums_spotify = QLineEdit("")
+        self.albums_spotify.setPlaceholderText(
+            "https://open.spotify.com/album/…  o  /playlist/…"
+        )
+        form.addRow("Link Spotify", self.albums_spotify)
         v.addLayout(form)
 
         self.albums_preview = QPlainTextEdit()
@@ -556,6 +621,9 @@ class MainWindow(QMainWindow):
             "Solo descarga pistas que faltan; omite álbumes ya completos"
         )
         btn_resume.clicked.connect(self._resume_albums)
+        btn_sp = QPushButton("Spotify")
+        btn_sp.setToolTip("Descargar álbum/playlist desde el link de Spotify")
+        btn_sp.clicked.connect(self._download_albums_spotify)
         btn_go = QPushButton("Descargar todos")
         btn_go.clicked.connect(self._download_albums)
         btn_cancel = QPushButton("Cancelar")
@@ -564,6 +632,7 @@ class MainWindow(QMainWindow):
         row.addWidget(btn_load)
         row.addWidget(btn_check)
         row.addWidget(btn_resume)
+        row.addWidget(btn_sp)
         row.addWidget(btn_go)
         row.addWidget(btn_cancel)
         row.addStretch()
@@ -618,6 +687,21 @@ class MainWindow(QMainWindow):
         self._start_worker(
             run_download_albums(list_path, base, bitrate, only_incomplete=False)
         )
+
+    def _download_albums_spotify(self) -> None:
+        url = (self.albums_spotify.text() or "").strip()
+        if not url:
+            QMessageBox.information(
+                self,
+                "Spotify",
+                "Pega un link de álbum o playlist de Spotify.",
+            )
+            return
+        # Reutiliza el mismo flujo; enruta playlist→Playlist/ y album→Albunes/
+        self.dl_spotify.setText(url) if hasattr(self, "dl_spotify") else None
+        bitrate = self.albums_bitrate.text().strip() or "256k"
+        self.append_log(f"--- Spotify (Álbumes) → descarga: {url} ---")
+        self._start_worker(run_spotify_download(url, bitrate))
 
     def _resume_albums(self) -> None:
         list_path = Path(self.albums_list.text()).expanduser()

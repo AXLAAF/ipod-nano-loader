@@ -84,6 +84,21 @@ def run_check_albums(list_path: Path, base_dir: Path | None):
     return job
 
 
+def run_spotify_download(url: str, bitrate: str):
+    from core.spotify import download_spotify_url
+
+    def job(log, cancel_check):
+        return download_spotify_url(
+            url,
+            bitrate=bitrate,
+            log=log,
+            cancel_check=cancel_check,
+            prepare=True,
+        )
+
+    return job
+
+
 def run_prepare(folder: Path, force: bool):
     from core.prepare import prepare_folder
 
