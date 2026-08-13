@@ -84,11 +84,23 @@ def run_check_albums(list_path: Path, base_dir: Path | None):
     return job
 
 
-def run_spotify_download(url: str, bitrate: str):
-    from core.spotify import download_spotify_url
+def run_spotify_download(url: str, bitrate: str, *, backend: str = "spotdown"):
+    """backend: spotdown (default, sin Premium) | spotify (API oficial)."""
 
     def job(log, cancel_check):
-        return download_spotify_url(
+        if backend == "spotify":
+            from core.spotify import download_spotify_url
+
+            return download_spotify_url(
+                url,
+                bitrate=bitrate,
+                log=log,
+                cancel_check=cancel_check,
+                prepare=True,
+            )
+        from core.spotdown import download_spotify_via_spotdown
+
+        return download_spotify_via_spotdown(
             url,
             bitrate=bitrate,
             log=log,

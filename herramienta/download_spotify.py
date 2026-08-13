@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Descarga álbum o playlist de Spotify por URL.
+"""Descarga álbum/playlist de Spotify.
+
+Por defecto usa Spotdown (spotdown.org) — no requiere Premium ni Client ID.
+Opcional: --backend spotify (API oficial, necesita Premium + credenciales).
 
 Playlists → ~/Música/Playlist/<nombre>/
 Álbumes   → ~/Música/Albunes/<Artista - Álbum>/
 
-Requiere Client ID/Secret en config.json o env SPOTIPY_CLIENT_ID/SECRET
-(https://developer.spotify.com/dashboard). Playlists deben ser públicas.
-
 Uso:
   cd herramienta
-  pip install -r requirements.txt --user
   python download_spotify.py "https://open.spotify.com/playlist/…"
   python download_spotify.py "https://open.spotify.com/album/…"
+  python download_spotify.py --meta-only "https://open.spotify.com/album/…"
 """
 
 from __future__ import annotations
@@ -25,15 +25,22 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.config import load_config
-from core.spotify import download_spotify_url, resolve_spotify_url
 
 
 def main() -> int:
     cfg = load_config()
-    ap = argparse.ArgumentParser(description="Descargar Spotify → Playlist/Albunes")
+    ap = argparse.ArgumentParser(
+        description="Descargar Spotify → Playlist/Albunes (Spotdown por defecto)"
+    )
     ap.add_argument("url", help="Link open.spotify.com de álbum o playlist")
     ap.add_argument("--bitrate", default=cfg.get("bitrate", "256k"))
     ap.add_argument("--skip-prepare", action="store_true")
+    ap.add_argument(
+        "--backend",
+        choices=("spotdown", "spotify"),
+        default="spotdown",
+        help="spotdown = sin Premium (default); spotify = API oficial",
+    )
     ap.add_argument(
         "--meta-only",
         action="store_true",
@@ -42,20 +49,41 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.meta_only:
-        meta = resolve_spotify_url(args.url, cfg=cfg)
+        if args.backend == "spotify":
+            from core.spotify import resolve_spotify_url
+
+            meta = resolve_spotify_url(args.url, cfg=cfg)
+        else:
+            from core.spotdown import resolve_spotdown
+
+            meta = resolve_spotdown(args.url, log=print)
         print(f"{meta['kind']}: {meta.get('name')} ({len(meta.get('tracks') or [])})")
         for t in meta.get("tracks") or []:
-            print(f"  {int(t['number']):02d}. {t['query']}")
+            print(f"  {int(t['number']):02d}. {t.get('query') or t.get('title')}")
         return 0
 
-    result = download_spotify_url(
-        args.url,
-        bitrate=args.bitrate,
-        log=print,
-        prepare=not args.skip_prepare,
-    )
+    if args.backend == "spotify":
+        from core.spotify import download_spotify_url
+
+        result = download_spotify_url(
+            args.url,
+            bitrate=args.bitrate,
+            log=print,
+            prepare=not args.skip_prepare,
+        )
+    else:
+        from core.spotdown import download_spotify_via_spotdown
+
+        result = download_spotify_via_spotdown(
+            args.url,
+            bitrate=args.bitrate,
+            log=print,
+            prepare=not args.skip_prepare,
+        )
+
     print(
-        f"\n[{'OK' if result.get('ok') else 'FAIL'}] {result.get('kind')} "
+        f"\n[{'OK' if result.get('ok') else 'FAIL'}] "
+        f"{result.get('backend', args.backend)} {result.get('kind')} "
         f"«{result.get('name')}» → {result.get('folder')} "
         f"({result.get('tracks')} pistas)"
     )
