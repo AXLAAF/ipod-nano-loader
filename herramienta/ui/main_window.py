@@ -417,9 +417,9 @@ class MainWindow(QMainWindow):
         v.addWidget(_section_title("Descargar"))
         v.addWidget(
             _hint(
-                "Lista «Artista - Título» o un link de Spotify (playlist/álbum) "
-                "vía Spotdown. Playlists → ~/Música/Playlist/<nombre>/ · "
-                "Álbumes → ~/Música/Albunes/…"
+                "Lista «Artista - Título» o un link de Spotify (playlist/álbum). "
+                "Metadatos del embed de Spotify + audio yt-dlp (sin Premium). "
+                "Playlists → ~/Música/Playlist/<nombre>/ · Álbumes → ~/Música/Albunes/…"
             )
         )
 
@@ -453,11 +453,11 @@ class MainWindow(QMainWindow):
         row.setSpacing(8)
         btn_file = QPushButton("Cargar lista")
         btn_file.clicked.connect(self._load_list_file)
-        btn_sp = QPushButton("Descargar Spotdown")
+        btn_sp = QPushButton("Descargar Spotify")
         btn_sp.setObjectName("primaryBtn")
         btn_sp.setToolTip(
-            "Usa spotdown.org para leer el link de Spotify y descarga AAC iPod-safe "
-            "(sin Premium de Spotify). Playlist→Playlist/ · Álbum→Albunes/"
+            "Link Spotify → embed (metadatos) + yt-dlp (AAC iPod-safe), sin Premium. "
+            "Playlist→Playlist/ · Álbum→Albunes/"
         )
         btn_sp.clicked.connect(self._download_spotify)
         btn_dl = QPushButton("Descargar lista")
@@ -546,7 +546,7 @@ class MainWindow(QMainWindow):
             if hasattr(self, "dl_bitrate")
             else self.cfg.get("bitrate", "256k")
         )
-        self.append_log(f"--- Spotdown → descarga: {url} ---")
+        self.append_log(f"--- Spotify (embed+yt-dlp) → descarga: {url} ---")
         self._start_worker(run_spotify_download(url, bitrate, backend="spotdown"))
 
     def _cancel_worker(self) -> None:
@@ -564,7 +564,7 @@ class MainWindow(QMainWindow):
         v.addWidget(_section_title("Álbumes"))
         v.addWidget(
             _hint(
-                "Lista «Artista - Álbum» o link Spotify (Spotdown) de álbum/playlist. "
+                "Lista «Artista - Álbum» o link Spotify de álbum/playlist. "
                 "Álbumes → ~/Música/Albunes/ · Playlists → ~/Música/Playlist/. "
                 "«Verificar» revisa faltantes/duplicados; "
                 "«Completar faltantes» retoma sin rehacer lo ya bajado."
@@ -621,9 +621,9 @@ class MainWindow(QMainWindow):
             "Solo descarga pistas que faltan; omite álbumes ya completos"
         )
         btn_resume.clicked.connect(self._resume_albums)
-        btn_sp = QPushButton("Spotdown")
+        btn_sp = QPushButton("Spotify link")
         btn_sp.setToolTip(
-            "Descargar álbum/playlist desde Spotify vía spotdown.org (sin Premium)"
+            "Descargar álbum/playlist desde link Spotify (embed + yt-dlp, sin Premium)"
         )
         btn_sp.clicked.connect(self._download_albums_spotify)
         btn_go = QPushButton("Descargar todos")
@@ -703,7 +703,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "dl_spotify"):
             self.dl_spotify.setText(url)
         bitrate = self.albums_bitrate.text().strip() or "256k"
-        self.append_log(f"--- Spotdown (Álbumes) → descarga: {url} ---")
+        self.append_log(f"--- Spotify link (Álbumes) → descarga: {url} ---")
         self._start_worker(run_spotify_download(url, bitrate, backend="spotdown"))
 
     def _resume_albums(self) -> None:

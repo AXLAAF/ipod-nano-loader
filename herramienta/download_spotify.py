@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Descarga álbum/playlist de Spotify.
 
-Por defecto usa Spotdown (spotdown.org) — no requiere Premium ni Client ID.
-Opcional: --backend spotify (API oficial, necesita Premium + credenciales).
+Por defecto (backend spotdown): embed público de Spotify + yt-dlp.
+No requiere Premium ni Client ID. Opcional: --backend spotify (API oficial).
 
 Playlists → ~/Música/Playlist/<nombre>/
 Álbumes   → ~/Música/Albunes/<Artista - Álbum>/
@@ -13,14 +13,7 @@ Uso:
   python download_spotify.py "https://open.spotify.com/album/…"
   python download_spotify.py --meta-only "https://open.spotify.com/album/…"
 
-Importante: pega el link real (Spotify → Compartir). No uses TU_LINK / TU_ID_REAL.
-
-Deps (Fish o bash; evita paru python-cloudscraper):
-  python -m venv .venv
-  source .venv/bin/activate.fish   # fish
-  # source .venv/bin/activate      # bash/zsh
-  pip install -r requirements.txt
-  # o sin activar: .venv/bin/pip install -r requirements.txt
+Importante: pega el link real (Spotify → Compartir). Requiere yt-dlp en PATH.
 """
 
 from __future__ import annotations
@@ -48,7 +41,7 @@ def main() -> int:
         "--backend",
         choices=("spotdown", "spotify"),
         default="spotdown",
-        help="spotdown = sin Premium (default); spotify = API oficial",
+        help="spotdown = embed+yt-dlp sin Premium (default); spotify = API oficial",
     )
     ap.add_argument(
         "--meta-only",
