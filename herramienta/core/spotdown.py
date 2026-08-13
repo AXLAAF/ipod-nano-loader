@@ -45,7 +45,10 @@ UA = (
 _SPOTIFY_ID_RE = re.compile(r"^[A-Za-z0-9]{10,}$")
 _PLACEHOLDER_IDS = {
     "tu_link",
+    "tu_id_real",
+    "tu_id",
     "your_link",
+    "your_id",
     "playlist_id",
     "album_id",
     "track_id",

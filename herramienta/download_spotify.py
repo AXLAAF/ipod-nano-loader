@@ -13,8 +13,14 @@ Uso:
   python download_spotify.py "https://open.spotify.com/album/…"
   python download_spotify.py --meta-only "https://open.spotify.com/album/…"
 
-Importante: pega el link real (no el placeholder TU_LINK).
-Deps: pip install -r requirements.txt  (cloudscraper; evita paru python-cloudscraper)
+Importante: pega el link real (Spotify → Compartir). No uses TU_LINK / TU_ID_REAL.
+
+Deps (Fish o bash; evita paru python-cloudscraper):
+  python -m venv .venv
+  source .venv/bin/activate.fish   # fish
+  # source .venv/bin/activate      # bash/zsh
+  pip install -r requirements.txt
+  # o sin activar: .venv/bin/pip install -r requirements.txt
 """
 
 from __future__ import annotations
