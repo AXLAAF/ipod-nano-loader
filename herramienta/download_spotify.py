@@ -9,9 +9,12 @@ Playlists → ~/Música/Playlist/<nombre>/
 
 Uso:
   cd herramienta
-  python download_spotify.py "https://open.spotify.com/playlist/…"
+  python download_spotify.py "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
   python download_spotify.py "https://open.spotify.com/album/…"
   python download_spotify.py --meta-only "https://open.spotify.com/album/…"
+
+Importante: pega el link real (no el placeholder TU_LINK).
+Deps: pip install -r requirements.txt  (cloudscraper; evita paru python-cloudscraper)
 """
 
 from __future__ import annotations
