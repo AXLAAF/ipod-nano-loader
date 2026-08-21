@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Nano Loader
+GenericName=iPod Nano Loader
+Comment=Cargar música al iPod Nano 6G (tags, portadas, sync)
+# Plantilla: install_desktop.py reescribe Exec/Path/Icon con rutas absolutas.
+Exec=nano-loader
+Path=
+Icon=nano-loader
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+Keywords=ipod;nano;spotify;musica;sync;
+StartupNotify=true
+StartupWMClass=Nano Loader
