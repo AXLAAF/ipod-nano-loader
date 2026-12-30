@@ -50,8 +50,8 @@ static void print_usage(void) {
             "  --playlist-name NAME   Playlist personalizada (default: Playlist)\n"
             "  --device-name NAME     Nombre MPL / dispositivo (default: IPOD)\n"
             "  --model STR            ModelNumStr (default: MC525)\n"
-            "  --firewire-guid HEX    FirewireGuid (default: 0x000a270020d94f8b)\n"
-            "  --serial STR           SerialNum\n"
+            "  --firewire-guid HEX    FirewireGuid (opcional si existe en SysInfo)\n"
+            "  --serial STR           SerialNum (opcional si existe en SysInfo)\n"
             "  --collabs MODE         artists = colaboración bajo cada artista\n"
             "                         none    = solo el artista principal (default)\n"
             "  --replace              Ignora DB existente y crea una limpia\n"
@@ -65,8 +65,8 @@ static gboolean parse_args(int argc, char **argv, Options *opt, GError **error) 
     opt->playlist_name = g_strdup("Playlist");
     opt->device_name = g_strdup("IPOD");
     opt->model = g_strdup("MC525");
-    opt->firewire_guid = g_strdup("0x000a270020d94f8b");
-    opt->serial = g_strdup("000A270020D94F8B");
+    opt->firewire_guid = NULL;
+    opt->serial = NULL;
     opt->collabs = g_strdup("none");
     opt->replace = FALSE;
     opt->init_only = FALSE;
@@ -149,9 +149,15 @@ static void ensure_music_folders(const char *mount) {
 }
 
 static void apply_sysinfo(Itdb_iTunesDB *db, const Options *opt) {
-    itdb_device_set_sysinfo(db->device, "ModelNumStr", opt->model);
-    itdb_device_set_sysinfo(db->device, "FirewireGuid", opt->firewire_guid);
-    itdb_device_set_sysinfo(db->device, "SerialNum", opt->serial);
+    if (opt->model && opt->model[0] != '\0') {
+        itdb_device_set_sysinfo(db->device, "ModelNumStr", opt->model);
+    }
+    if (opt->firewire_guid && opt->firewire_guid[0] != '\0') {
+        itdb_device_set_sysinfo(db->device, "FirewireGuid", opt->firewire_guid);
+    }
+    if (opt->serial && opt->serial[0] != '\0') {
+        itdb_device_set_sysinfo(db->device, "SerialNum", opt->serial);
+    }
     /* Re-read SysInfo/SysInfoExtended/HashInfo from disk if present */
     itdb_device_read_sysinfo(db->device);
 }

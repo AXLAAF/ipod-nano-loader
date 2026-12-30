@@ -1,25 +1,57 @@
 # iPod Nano Loader (6th Generation)
 
-Linux toolkit and technical guide for managing, repairing, and syncing music libraries on an **Apple iPod Nano 6th Generation** without iTunes.
+Cross-platform toolkit (Linux & macOS) for preparing, downloading, tagging, verifying, and managing music libraries for an **Apple iPod Nano 6th Generation**.
 
-## What This Solves
+## Platform Support
 
-- Rebuilds corrupted `iTunesDB` and compressed `iTunesCDB` databases via `libgpod` so the iPod Nano 6G firmware recognizes synced tracks reliably.
-- Creates and verifies the required `/iPod_Control/Music/F00`–`F49` folder structure.
-- Downloads and converts audio tracks to hardware-friendly **AAC 256 Kbps (`.m4a`)** with embedded cover art and metadata using `yt-dlp` and `ffmpeg`.
-- Documents recovery workflows (Disk Mode recovery, ghost-track cleanup, and `SysInfo`/`SysInfoExtended` initialization).
+| Feature | Linux | macOS (Apple Silicon / Intel) |
+| :--- | :--- | :--- |
+| Music library download (`yt-dlp` / Spotify metadata) | Yes | Yes |
+| iPod-safe AAC 256k 44.1 kHz LC encoding (`ffmpeg`) | Yes | Yes |
+| Apple Music / Deezer cover fetching & album verification | Yes | Yes |
+| Auto-detect mounted iPod & safe eject | Yes (`udisksctl` / `umount`) | Yes (`/Volumes` + `diskutil eject`) |
+| Direct `iTunesCDB` signing & sync (`libgpod` + `libhashab`) | Yes | **Not supported natively** (see below) |
 
-## Repository Structure
+### Note for macOS users
 
-- `herramienta/` — Sync scripts and database utilities for Linux.
-- `Docs/` — Additional technical documentation and notes.
-- `CONTEXTO_IPOD_NANO_6G.md` — Full hardware/firmware troubleshooting guide for Linux (Arch / CachyOS).
+Homebrew does not ship `libgpod` or `libhashab` (and `libhashab` has no native Apple Silicon `.dylib` required to sign `iTunesCDB` for the Nano 6G). On macOS, use this app to download, encode, verify, and tag your `.m4a` library, then sync the resulting folders to your iPod via **Finder / Apple Music**.
 
-## Requirements
+## Setup (Any User)
 
-- Linux with `libgpod`
-- `python3`
-- `yt-dlp` and `ffmpeg` (for AAC 256k `.m4a` audio preparation)
+### 1. System dependencies
+
+- **Linux (Arch / CachyOS):** `ffmpeg`, `yt-dlp`, `libgpod`, `libhashab-git` (AUR), `glib2`, `pkg-config`
+- **macOS:** `brew install ffmpeg yt-dlp`
+
+### 2. Python environment
+
+```bash
+cd herramienta
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### 3. Configuration
+
+Copy the template (optional — defaults auto-detect `~/Music` or `~/Música` and standard mount directories):
+
+```bash
+cp config.example.json config.json
+```
+
+For Spotify API metadata lookups, prefer environment variables instead of storing secrets in `config.json`:
+
+```bash
+export SPOTIFY_CLIENT_ID="your_id"
+export SPOTIFY_CLIENT_SECRET="your_secret"
+```
+
+### 4. Run
+
+```bash
+python3 main.py
+```
 
 ## License
 

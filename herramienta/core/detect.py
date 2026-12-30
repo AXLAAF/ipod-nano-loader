@@ -1,18 +1,21 @@
-"""Detección y reparación de la estructura del iPod Nano 6G."""
+"""Detección y reparación de la estructura del iPod Nano 6G (Linux y macOS)."""
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .config import NATIVE_BIN, load_config
+from .config import NATIVE_BIN, default_mount_bases, load_config
 
 LogFn = Callable[[str], None]
 
 HASHAB_PATH = Path("/usr/lib/libgpod/libhashab.so")
+IS_MACOS = sys.platform == "darwin"
 
 
 @dataclass
@@ -45,24 +48,45 @@ class DeviceStatus:
         return self.total_bytes / (1024**3)
 
 
+def _mount_bases(cfg: dict | None = None) -> list[Path]:
+    cfg = cfg or load_config()
+    bases: list[str] = []
+    if cfg.get("mount_base"):
+        bases.append(str(cfg["mount_base"]))
+    for b in cfg.get("mount_bases") or []:
+        if str(b) not in bases:
+            bases.append(str(b))
+    for b in default_mount_bases():
+        if b not in bases:
+            bases.append(b)
+    return [Path(b) for b in bases]
+
+
 def _candidates(cfg: dict | None = None) -> list[Path]:
     cfg = cfg or load_config()
-    base = Path(cfg.get("mount_base", "/run/media/axelmc"))
-    names = cfg.get("mount_names", ["IPOD DE AXL", "IPOD"])
-    return [base / name for name in names]
+    names = cfg.get("mount_names") or ["IPOD"]
+    out: list[Path] = []
+    for base in _mount_bases(cfg):
+        for name in names:
+            out.append(base / name)
+    return out
 
 
 def find_mount(cfg: dict | None = None) -> Path | None:
+    cfg = cfg or load_config()
     for path in _candidates(cfg):
         if path.is_dir() and (path / "iPod_Control").exists():
             return path
-    # Fallback: any mounted volume under mount_base with iPod_Control
-    cfg = cfg or load_config()
-    base = Path(cfg.get("mount_base", "/run/media/axelmc"))
-    if base.is_dir():
-        for child in base.iterdir():
-            if child.is_dir() and (child / "iPod_Control").exists():
-                return child
+    # Fallback: any mounted volume under mount bases with iPod_Control
+    for base in _mount_bases(cfg):
+        if not base.is_dir():
+            continue
+        try:
+            for child in base.iterdir():
+                if child.is_dir() and (child / "iPod_Control").exists():
+                    return child
+        except PermissionError:
+            continue
     return None
 
 
@@ -89,16 +113,21 @@ def _count_music_files(music: Path) -> int:
 
 def _check_sysinfo(mount: Path, cfg: dict) -> tuple[bool, Path | None]:
     device = mount / "iPod_Control" / "Device"
+    serial = (cfg.get("serial") or "").strip()
+    model = (cfg.get("model") or "").strip()
     for name in ("SysInfo", "SysInfoExtended"):
         path = device / name
         if not path.is_file():
             continue
         text = path.read_text(errors="ignore")
-        serial = cfg.get("serial", "")
-        model = cfg.get("model", "")
-        ok = (serial in text or serial.lower() in text.lower()) and (
-            model in text or "C525" in text
-        )
+        if serial and model:
+            ok = (serial in text or serial.lower() in text.lower()) and (
+                model in text or "C525" in text
+            )
+        else:
+            ok = ("SerialNum" in text or "FirewireGuid" in text or "SerialNumber" in text) and (
+                "ModelNumStr" in text or "C525" in text or "FamilyID" in text
+            )
         return ok, path
     return False, None
 
@@ -108,7 +137,8 @@ def inspect_device(cfg: dict | None = None) -> DeviceStatus:
     status = DeviceStatus()
     mount = find_mount(cfg)
     if not mount:
-        status.issues.append("iPod no montado (busca IPOD / IPOD DE AXL)")
+        where = ", ".join(str(b) for b in _mount_bases(cfg))
+        status.issues.append(f"iPod no montado (buscado en {where})")
         return status
 
     status.mounted = True
@@ -144,9 +174,14 @@ def inspect_device(cfg: dict | None = None) -> DeviceStatus:
 
     if status.f_folders < 50:
         status.issues.append(f"Faltan carpetas F00–F49 ({status.f_folders}/50)")
-    if not status.hashab_ok and not status.hashinfo_ok:
+    if IS_MACOS:
         status.issues.append(
-            "Falta libhashab (AUR: libhashab-git) — sin él libgpod no puede "
+            "macOS no incluye libgpod/libhashab: usa esta app para preparar/descargar "
+            "tu biblioteca AAC 256k y sincroniza el iPod desde Finder / Apple Music."
+        )
+    elif not status.hashab_ok and not status.hashinfo_ok:
+        status.issues.append(
+            "Falta libhashab (en Arch: libhashab-git) — sin él libgpod no puede "
             "firmar la base del Nano 6G (hashAB)."
         )
     if not status.itunescdb_ok:
@@ -154,9 +189,14 @@ def inspect_device(cfg: dict | None = None) -> DeviceStatus:
     if not status.sysinfo_ok:
         status.issues.append("SysInfo incompleto o no verificado")
     if not status.sysinfo_extended_ok or _sysinfo_extended_minimal(mount):
-        status.issues.append(
-            "SysInfoExtended ausente o mínimo — usar Reparar para leerlo del iPod por USB"
-        )
+        if IS_MACOS:
+            status.issues.append(
+                "SysInfoExtended ausente o mínimo (se genera al sincronizar con Finder / Apple Music)"
+            )
+        else:
+            status.issues.append(
+                "SysInfoExtended ausente o mínimo — usar Reparar para leerlo del iPod por USB"
+            )
     return status
 
 
@@ -166,7 +206,15 @@ def _sysinfo_extended_minimal(mount: Path) -> bool:
 
 
 def refresh_sysinfo_extended(mount: Path, log: LogFn | None = None) -> bool:
-    """Lee el SysInfoExtended real del iPod vía USB (ipod-read-sysinfo-extended)."""
+    """Lee el SysInfoExtended real del iPod vía USB (solo Linux: ipod-read-sysinfo-extended)."""
+    if IS_MACOS:
+        if log:
+            log("Lectura directa por USB no disponible en macOS; sincroniza con Finder/Apple Music.")
+        return False
+    if not shutil.which("lsusb") or not shutil.which("ipod-read-sysinfo-extended"):
+        if log:
+            log("Faltan lsusb o ipod-read-sysinfo-extended en el sistema.")
+        return False
     result = subprocess.run(["lsusb"], capture_output=True, text=True)
     for line in result.stdout.splitlines():
         if "05ac" in line.lower() and "ipod" in line.lower():
@@ -201,7 +249,7 @@ def ensure_music_folders(mount: Path, log: LogFn | None = None) -> None:
 
 
 def write_sysinfo(mount: Path, cfg: dict | None = None, log: LogFn | None = None) -> None:
-    """Actualiza solo SysInfo (texto). Nunca sobrescribe SysInfoExtended XML ni HashInfo."""
+    """Actualiza solo SysInfo (texto) con los campos presentes en config. Nunca sobrescribe SysInfoExtended XML ni HashInfo."""
     cfg = cfg or load_config()
     device = mount / "iPod_Control" / "Device"
     device.mkdir(parents=True, exist_ok=True)
@@ -213,12 +261,18 @@ def write_sysinfo(mount: Path, cfg: dict | None = None, log: LogFn | None = None
             if ":" in line:
                 k, _, v = line.partition(":")
                 lines[k.strip()] = v.strip()
-    lines["ModelNumStr"] = cfg["model"]
-    lines["FirewireGuid"] = cfg["firewire_guid"]
-    lines["SerialNum"] = cfg["serial"]
-    path.write_text("\n".join(f"{k}: {v}" for k, v in lines.items()) + "\n")
-    if log:
-        log(f"Actualizado SysInfo")
+    if cfg.get("model"):
+        lines["ModelNumStr"] = str(cfg["model"])
+    if cfg.get("firewire_guid"):
+        lines["FirewireGuid"] = str(cfg["firewire_guid"])
+    if cfg.get("serial"):
+        lines["SerialNum"] = str(cfg["serial"])
+    if lines:
+        path.write_text("\n".join(f"{k}: {v}" for k, v in lines.items()) + "\n")
+        if log:
+            log("Actualizado SysInfo")
+    elif log:
+        log("Sin model/firewire_guid/serial en config.json; SysInfo intacto")
 
     ext = device / "SysInfoExtended"
     if ext.is_file():
@@ -227,23 +281,26 @@ def write_sysinfo(mount: Path, cfg: dict | None = None, log: LogFn | None = None
             if log:
                 log(
                     "AVISO: SysInfoExtended parece texto plano (debería ser XML). "
-                    "No se toca; regenera con iTunes o ipod-read-sysinfo-extended."
+                    "No se toca; regenera con Finder/iTunes o ipod-read-sysinfo-extended."
                 )
     elif log:
-        log("SysInfoExtended ausente (recomendado generarlo con iTunes / udev)")
+        log("SysInfoExtended ausente (recomendado generarlo con Finder/iTunes / udev)")
 
-    if not HASHAB_PATH.is_file() and not (device / "HashInfo").is_file():
+    if not IS_MACOS and not HASHAB_PATH.is_file() and not (device / "HashInfo").is_file():
         if log:
             log(
-                "AVISO: falta libhashab (paru -S libhashab-git) — "
+                "AVISO: falta libhashab (en Arch: paru -S libhashab-git) — "
                 "sin él la DB no se firma y el Nano mostrará 0 canciones."
             )
 
 
 def try_extract_hashinfo(mount: Path, log: LogFn | None = None) -> bool:
-    """Parsea la DB existente para que libgpod genere HashInfo si es posible."""
+    """Parsea la DB existente para que libgpod genere HashInfo si es posible (solo Linux)."""
+    if IS_MACOS:
+        if log:
+            log("Extracción de HashInfo con libgpod solo está disponible en Linux.")
+        return False
     binary = ensure_native_binary(log=log)
-    # init-only without --replace will parse existing DB first
     cmd = [
         str(binary),
         "--mount",
@@ -252,7 +309,6 @@ def try_extract_hashinfo(mount: Path, log: LogFn | None = None) -> bool:
         "--device-name",
         mount.name,
     ]
-    # Only parse+write if HashInfo missing but a CDB/DB from iTunes exists
     itunes = mount / "iPod_Control" / "iTunes"
     has_db = (itunes / "iTunesCDB").is_file() or (itunes / "iTunesDB").is_file()
     if not has_db:
@@ -272,6 +328,13 @@ def try_extract_hashinfo(mount: Path, log: LogFn | None = None) -> bool:
 
 
 def ensure_native_binary(log: LogFn | None = None) -> Path:
+    if IS_MACOS:
+        raise RuntimeError(
+            "La sincronización directa con libgpod/libhashab solo funciona en Linux "
+            "(Homebrew no distribuye libgpod ni libhashab para ARM64). "
+            "En macOS usa esta app para preparar/descargar tu biblioteca y sincroniza "
+            "desde Finder / Apple Music."
+        )
     if NATIVE_BIN.is_file() and os_access_exec(NATIVE_BIN):
         return NATIVE_BIN
     makefile_dir = NATIVE_BIN.parent
@@ -292,8 +355,6 @@ def ensure_native_binary(log: LogFn | None = None) -> Path:
 
 
 def os_access_exec(path: Path) -> bool:
-    import os
-
     return os.access(path, os.X_OK)
 
 
@@ -313,10 +374,18 @@ def repair_structure(
     if _sysinfo_extended_minimal(mount):
         refresh_sysinfo_extended(mount, log=log)
 
+    if init_db and IS_MACOS:
+        if log:
+            log(
+                "En macOS se omite init-db con libgpod. Sincroniza el iPod una vez "
+                "desde Finder / Apple Music para generar iTunesCDB y SysInfoExtended."
+            )
+        return inspect_device(cfg)
+
     if not HASHAB_PATH.is_file():
         if log:
             log(
-                "AVISO: falta libhashab. Instálalo con: paru -S libhashab-git "
+                "AVISO: falta libhashab. Instálalo en Linux (Arch: paru -S libhashab-git) "
                 "— sin él la base no se firma y el Nano mostrará 0 canciones."
             )
 
@@ -329,14 +398,14 @@ def repair_structure(
             "--init-only",
             "--replace",
             "--device-name",
-            cfg.get("device_playlist_name", mount.name),
-            "--model",
-            cfg["model"],
-            "--firewire-guid",
-            cfg["firewire_guid"],
-            "--serial",
-            cfg["serial"],
+            cfg.get("device_playlist_name") or mount.name,
         ]
+        if cfg.get("model"):
+            cmd.extend(["--model", str(cfg["model"])])
+        if cfg.get("firewire_guid"):
+            cmd.extend(["--firewire-guid", str(cfg["firewire_guid"])])
+        if cfg.get("serial"):
+            cmd.extend(["--serial", str(cfg["serial"])])
         if log:
             log("Inicializando DB vacía (conservando HashInfo)…")
         result = subprocess.run(cmd, capture_output=True, text=True)

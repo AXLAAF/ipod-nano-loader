@@ -25,7 +25,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Nano Loader")
     app.setApplicationDisplayName("Nano Loader")
-    app.setOrganizationName("axelmc")
+    app.setOrganizationName("ipod-nano-loader")
     app.setDesktopFileName("nano-loader")
     app.setStyle("Fusion")
     load_fonts()

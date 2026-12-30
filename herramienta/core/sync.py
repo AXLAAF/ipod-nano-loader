@@ -15,6 +15,7 @@ from typing import Callable
 from .config import load_config
 from .detect import (
     HASHAB_PATH,
+    IS_MACOS,
     _sysinfo_extended_minimal,
     ensure_music_folders,
     ensure_native_binary,
@@ -224,12 +225,19 @@ def sync_folder(
     if not source.is_dir():
         raise RuntimeError(f"Carpeta fuente inexistente: {source}")
 
+    if IS_MACOS:
+        raise RuntimeError(
+            "La sincronización directa con libgpod/libhashab solo funciona en Linux "
+            "(Homebrew no distribuye libgpod ni libhashab para ARM64). "
+            "En macOS usa esta app para preparar/descargar tu biblioteca y sincroniza "
+            "desde Finder / Apple Music."
+        )
+
     hashinfo = mount / "iPod_Control" / "Device" / "HashInfo"
     if not HASHAB_PATH.is_file() and not hashinfo.is_file():
         raise RuntimeError(
-            "Falta libhashab: instala el paquete AUR libhashab-git "
-            "(paru -S libhashab-git). Sin él la base no se firma y el "
-            "Nano 6G mostrará 0 canciones."
+            "Falta libhashab: instálalo en Linux (Arch: paru -S libhashab-git). "
+            "Sin él la base no se firma y el Nano 6G mostrará 0 canciones."
         )
 
     ensure_music_folders(mount, log=log)
@@ -247,16 +255,16 @@ def sync_folder(
         "--playlist-name",
         playlist_name or source.name,
         "--device-name",
-        cfg.get("device_playlist_name", mount.name),
-        "--model",
-        cfg["model"],
-        "--firewire-guid",
-        cfg["firewire_guid"],
-        "--serial",
-        cfg["serial"],
+        cfg.get("device_playlist_name") or mount.name,
         "--collabs",
         collabs,
     ]
+    if cfg.get("model"):
+        cmd.extend(["--model", str(cfg["model"])])
+    if cfg.get("firewire_guid"):
+        cmd.extend(["--firewire-guid", str(cfg["firewire_guid"])])
+    if cfg.get("serial"):
+        cmd.extend(["--serial", str(cfg["serial"])])
     if manifest:
         cmd += ["--manifest", str(manifest)]
     else:

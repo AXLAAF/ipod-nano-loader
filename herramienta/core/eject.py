@@ -1,8 +1,9 @@
-"""Expulsión segura del iPod."""
+"""Expulsión segura del iPod (macOS y Linux)."""
 
 from __future__ import annotations
 
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Callable
@@ -14,7 +15,7 @@ LogFn = Callable[[str], None]
 
 
 def _block_device_for_mount(mount: Path) -> str | None:
-    """Devuelve /dev/sdXN asociado al mount vía findmnt."""
+    """Devuelve /dev/sdXN asociado al mount vía findmnt (Linux)."""
     result = subprocess.run(
         ["findmnt", "-n", "-o", "SOURCE", str(mount)],
         capture_output=True,
@@ -37,6 +38,23 @@ def safe_eject(cfg: dict | None = None, log: LogFn | None = None) -> None:
     subprocess.run(["sync"], check=False)
     time.sleep(0.5)
 
+    if sys.platform == "darwin":
+        if log:
+            log(f"Expulsando {mount} con diskutil…")
+        result = subprocess.run(
+            ["diskutil", "eject", str(mount)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                (result.stderr or result.stdout).strip() or "No se pudo expulsar"
+            )
+        if log:
+            log((result.stdout or "").strip() or f"Expulsado: {mount}")
+            log("Listo: ya puedes desconectar el cable USB.")
+        return
+
     device = _block_device_for_mount(mount)
     if device:
         if log:
@@ -47,7 +65,6 @@ def safe_eject(cfg: dict | None = None, log: LogFn | None = None) -> None:
             text=True,
         )
         if result.returncode != 0:
-            # Fallback
             result2 = subprocess.run(
                 ["umount", str(mount)],
                 capture_output=True,
@@ -63,7 +80,6 @@ def safe_eject(cfg: dict | None = None, log: LogFn | None = None) -> None:
         else:
             if log:
                 log((result.stdout or "").strip() or f"Unmounted {device}")
-            # Optional power-off of the drive
             parent = device.rstrip("0123456789")
             if parent.startswith("/dev/"):
                 subprocess.run(
