@@ -10,8 +10,6 @@
  *   sync_ipod --mount PATH --source DIR [opciones]
  *   sync_ipod --mount PATH --manifest FILE [opciones]
  *   sync_ipod --mount PATH --init-only [--replace]
- *
- * Docs: Docs/04-Arquitectura-iPod.md, Docs/05-Arquitectura-herramienta.md
  */
 
 #include <gpod/itdb.h>
