@@ -873,9 +873,9 @@ class MainWindow(QMainWindow):
         self.sync_replace = QCheckBox("Reemplazar base de datos (empezar de cero)")
         form.addRow("", self.sync_replace)
         self.sync_collabs = QCheckBox(
-            "Colaboraciones bajo cada artista (como en streaming)"
+            "Colaboraciones bajo cada artista (crea duplicados en Canciones)"
         )
-        self.sync_collabs.setChecked(True)
+        self.sync_collabs.setChecked(False)
         form.addRow("", self.sync_collabs)
         v.addLayout(form)
 

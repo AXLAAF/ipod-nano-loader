@@ -211,13 +211,11 @@ def sync_folder(
     replace: bool = False,
     cfg: dict | None = None,
     log: LogFn | None = None,
-    collabs: str = "artists",
+    collabs: str = "none",
 ) -> int:
-    """`collabs='artists'` (default) indexa cada colaboración bajo todos sus
-    artistas, como los servicios de streaming. El alias va sin álbum, así el
-    álbum real no repite la canción; Canciones/Géneros sí la listan una vez
-    por colaborador (límite del formato del Nano). `collabs='none'` = una
-    entrada por canción, solo el artista principal.
+    """`collabs='none'` (default) = una entrada por canción, sin duplicados en
+    el menú Canciones del iPod Nano. `collabs='artists'` indexa cada colaboración
+    bajo todos sus artistas creando alias virtuales.
     """
     cfg = cfg or load_config()
     mount = find_mount(cfg)

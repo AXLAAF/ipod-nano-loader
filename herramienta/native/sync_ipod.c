@@ -38,7 +38,7 @@ typedef struct {
 } Options;
 
 /* --collabs artists: añade alias por colaborador (ver add_artist_alias). */
-static gboolean alias_collabs = TRUE;
+static gboolean alias_collabs = FALSE;
 
 static void print_usage(void) {
     fprintf(stderr,
@@ -52,8 +52,8 @@ static void print_usage(void) {
             "  --model STR            ModelNumStr (default: MC525)\n"
             "  --firewire-guid HEX    FirewireGuid (default: 0x000a270020d94f8b)\n"
             "  --serial STR           SerialNum\n"
-            "  --collabs MODE         artists = colaboración bajo cada artista (default)\n"
-            "                         none    = solo el artista principal\n"
+            "  --collabs MODE         artists = colaboración bajo cada artista\n"
+            "                         none    = solo el artista principal (default)\n"
             "  --replace              Ignora DB existente y crea una limpia\n"
             "  --init-only            Solo crea/reescribe DB vacía (sin copiar)\n");
 }
@@ -67,7 +67,7 @@ static gboolean parse_args(int argc, char **argv, Options *opt, GError **error) 
     opt->model = g_strdup("MC525");
     opt->firewire_guid = g_strdup("0x000a270020d94f8b");
     opt->serial = g_strdup("000A270020D94F8B");
-    opt->collabs = g_strdup("artists");
+    opt->collabs = g_strdup("none");
     opt->replace = FALSE;
     opt->init_only = FALSE;
 
