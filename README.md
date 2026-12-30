@@ -20,3 +20,7 @@ Linux toolkit and technical guide for managing, repairing, and syncing music lib
 - Linux with `libgpod`
 - `python3`
 - `yt-dlp` and `ffmpeg` (for AAC 256k `.m4a` audio preparation)
+
+## License
+
+Licensed under the [MIT License](LICENSE). Attribution to Axel Adolfo Morales Caro (`@AXLAAF`) is required in copies or substantial portions of the software.
