@@ -331,19 +331,25 @@ static void wipe_artwork_dir(const char *mount) {
 
 /* Extrae portada del audio a memoria (JPEG). NULL si no hay cover usable. */
 static GBytes *extract_cover_bytes(const char *audio) {
-    gchar *tmp_jpg = NULL;
-    gint fd = g_file_open_tmp("ipod_cover_XXXXXX.jpg", &tmp_jpg, NULL);
-    if (fd < 0 || !tmp_jpg) {
-        if (fd >= 0) {
-            close(fd);
-        }
-        return NULL;
+    const char *cache_dir = "/tmp/ipod_cover_cache";
+    g_mkdir_with_parents(cache_dir, 0755);
+
+    gchar *bname = g_path_get_basename(audio);
+    gchar *cached_jpg = g_strdup_printf("%s/%s.jpg", cache_dir, bname);
+    g_free(bname);
+
+    gchar *data = NULL;
+    gsize len = 0;
+    if (g_file_get_contents(cached_jpg, &data, &len, NULL) && len >= 2000 &&
+        (guchar)data[0] == 0xFF && (guchar)data[1] == 0xD8) {
+        g_free(cached_jpg);
+        return g_bytes_new_take(data, len);
     }
-    close(fd);
+    g_free(data);
 
     gchar *argv[] = {
         "ffmpeg", "-y", "-v", "error", "-i", (gchar *)audio,
-        "-an", "-frames:v", "1", tmp_jpg, NULL
+        "-an", "-frames:v", "1", cached_jpg, NULL
     };
     gint status = 0;
     GError *err = NULL;
@@ -354,27 +360,26 @@ static GBytes *extract_cover_bytes(const char *audio) {
         if (err) {
             g_error_free(err);
         }
-        g_unlink(tmp_jpg);
-        g_free(tmp_jpg);
+        g_unlink(cached_jpg);
+        g_free(cached_jpg);
         return NULL;
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        g_unlink(tmp_jpg);
-        g_free(tmp_jpg);
+        g_unlink(cached_jpg);
+        g_free(cached_jpg);
         return NULL;
     }
 
-    gchar *data = NULL;
-    gsize len = 0;
-    if (!g_file_get_contents(tmp_jpg, &data, &len, NULL) || len < 2000 ||
+    data = NULL;
+    len = 0;
+    if (!g_file_get_contents(cached_jpg, &data, &len, NULL) || len < 2000 ||
         (guchar)data[0] != 0xFF || (guchar)data[1] != 0xD8) {
         g_free(data);
-        g_unlink(tmp_jpg);
-        g_free(tmp_jpg);
+        g_unlink(cached_jpg);
+        g_free(cached_jpg);
         return NULL;
     }
-    g_unlink(tmp_jpg);
-    g_free(tmp_jpg);
+    g_free(cached_jpg);
     return g_bytes_new_take(data, len);
 }
 
